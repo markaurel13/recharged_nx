@@ -70,3 +70,7 @@
 	path = extern/sdl3on2
 	url = https://github.com/new-coke/sdl3on2.git
 	shallow = true
+[submodule "extern/spirv-cross"]
+	path = extern/spirv-cross
+	url = https://github.com/KhronosGroup/SPIRV-Cross.git
+	shallow = true

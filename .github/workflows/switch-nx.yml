@@ -14,16 +14,20 @@ concurrency:
 
 jobs:
   switch:
-    name: switch-aarch64
+    name: switch-aarch64-deko3d
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
     env:
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: 'true'
-      CCACHE_MAXSIZE: 3G
+      CCACHE_MAXSIZE: '1.5G'
+      CCACHE_COMPRESSION: 'true'
+      CCACHE_COMPRESSLEVEL: '6'
+      CCACHE_COMPILERCHECK: 'content'
+      CCACHE_SLOPPINESS: 'pch_defines,time_macros,locale,include_file_mtime,include_file_ctime'
     steps:
       - uses: actions/checkout@v6
         with:
@@ -35,37 +39,26 @@ jobs:
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
       - name: Prepare pinned dependencies
         run: python3 tools/setup_dependencies.py --switch --shallow
-      - name: Read the Vulkan driver's inputs
-        id: nvk-inputs
-        run: echo "mesa=$(git ls-files --stage extern/mesa-switch | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
-      - name: Restore the Vulkan driver
-        id: nvk
-        uses: actions/cache/restore@v4
-        with:
-          path: build/nvk-switch
-          key: nvk-switch-${{ steps.nvk-inputs.outputs.mesa }}-${{ hashFiles('tools/switch/build-nvk.sh', 'tools/switch/package-nvk.sh', 'tools/switch/toolchain.env', 'patches/mesa-switch/*') }}
-      - name: Build the Vulkan driver
-        if: steps.nvk.outputs.cache-hit != 'true'
-        run: |
-          tools/switch/build-nvk.sh
-          rm -rf build/nvk
-          docker image prune -af
-      - name: Save the Vulkan driver
-        if: steps.nvk.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: build/nvk-switch
-          key: ${{ steps.nvk.outputs.cache-primary-key }}
       - name: Restore compiler cache
         id: ccache
         uses: actions/cache/restore@v4
         with:
           path: build/.ccache
-          key: ccache-switch-aarch64-${{ github.sha }}
-          restore-keys: ccache-switch-aarch64-
-      - name: Configure the Switch build
+          key: ccache-switch-deko3d-${{ github.sha }}
+          restore-keys: ccache-switch-deko3d-
+      - name: Configure the Switch build (Deko3D)
         run: >-
-          tools/switch/devkitpro.sh env CCACHE_DIR="$PWD/build/.ccache" cmake --preset switch
+          tools/switch/devkitpro.sh env
+          CCACHE_DIR="$PWD/build/.ccache"
+          CCACHE_BASEDIR="$CCACHE_BASEDIR"
+          CCACHE_NOHASHDIR="$CCACHE_NOHASHDIR"
+          CCACHE_MAXSIZE="$CCACHE_MAXSIZE"
+          CCACHE_COMPRESSION="$CCACHE_COMPRESSION"
+          CCACHE_COMPRESSLEVEL="$CCACHE_COMPRESSLEVEL"
+          CCACHE_COMPILERCHECK="$CCACHE_COMPILERCHECK"
+          CCACHE_SLOPPINESS="$CCACHE_SLOPPINESS"
+          cmake --preset switch
+          -DMSCHARGED_SWITCH_DEKO3D=ON
           -DMSCHARGED_BUILD_CHANNEL=dev
           -DMSCHARGED_BUILD_REPOSITORY=${{ github.repository }}
           -DMSCHARGED_BUILD_PULL_REQUEST=0
@@ -75,8 +68,16 @@ jobs:
           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build the Switch program
         run: >-
-          tools/switch/devkitpro.sh env CCACHE_DIR="$PWD/build/.ccache" CCACHE_BASEDIR="$CCACHE_BASEDIR"
-          CCACHE_NOHASHDIR="$CCACHE_NOHASHDIR" CCACHE_MAXSIZE="$CCACHE_MAXSIZE" CMAKE_BUILD_PARALLEL_LEVEL=4
+          tools/switch/devkitpro.sh env
+          CCACHE_DIR="$PWD/build/.ccache"
+          CCACHE_BASEDIR="$CCACHE_BASEDIR"
+          CCACHE_NOHASHDIR="$CCACHE_NOHASHDIR"
+          CCACHE_MAXSIZE="$CCACHE_MAXSIZE"
+          CCACHE_COMPRESSION="$CCACHE_COMPRESSION"
+          CCACHE_COMPRESSLEVEL="$CCACHE_COMPRESSLEVEL"
+          CCACHE_COMPILERCHECK="$CCACHE_COMPILERCHECK"
+          CCACHE_SLOPPINESS="$CCACHE_SLOPPINESS"
+          CMAKE_BUILD_PARALLEL_LEVEL=4
           cmake --build --preset switch
       - name: Compiler cache statistics
         if: always()

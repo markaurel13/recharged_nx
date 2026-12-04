@@ -18,6 +18,10 @@
 
 #include <switch.h>
 
+// Raise libnx's nvservices transfer memory (weak default 8 MiB, ~4000 NvMap handles)
+// so large texture/shader pools never hit 0x235C (LibnxNvidiaError_SharedMemoryTooSmall).
+extern "C" u32 __nx_nv_transfermem_size = 16u * 1024u * 1024u;
+
 namespace
 {
 int g_nxlink = -1;
@@ -57,9 +61,11 @@ extern "C" void userAppInit(void)
     // Shader compilation is CPU work: run the CPU at its load clock until the
     // graphics are prepared (the GPU idles meanwhile).
     SetCpuBoost(true);
+#if !defined(MSCHARGED_SWITCH_DEKO3D)
     // NVK lists only the GPUs it calls conformant without this; the Tegra X1
     // is not one of them.
     setenv("NVK_I_WANT_A_BROKEN_VULKAN_DRIVER", "1", 0);
+#endif
     if (charged_switch_sqlite_vfs_register() != 0)
         std::fprintf(stderr, "SQLite file layer: registration failed; the shader cache will not be kept\n");
 }
