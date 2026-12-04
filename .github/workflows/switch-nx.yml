@@ -1,0 +1,114 @@
+name: Switch NX Build
+
+on:
+  push:
+    branches: [nx-main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: switch-nx-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  switch:
+    name: switch-aarch64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    env:
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: 'true'
+      CCACHE_MAXSIZE: 3G
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          submodules: false
+          persist-credentials: false
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Prepare pinned dependencies
+        run: python3 tools/setup_dependencies.py --switch --shallow
+      - name: Read the Vulkan driver's inputs
+        id: nvk-inputs
+        run: echo "mesa=$(git ls-files --stage extern/mesa-switch | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      - name: Restore the Vulkan driver
+        id: nvk
+        uses: actions/cache/restore@v4
+        with:
+          path: build/nvk-switch
+          key: nvk-switch-${{ steps.nvk-inputs.outputs.mesa }}-${{ hashFiles('tools/switch/build-nvk.sh', 'tools/switch/package-nvk.sh', 'tools/switch/toolchain.env', 'patches/mesa-switch/*') }}
+      - name: Build the Vulkan driver
+        if: steps.nvk.outputs.cache-hit != 'true'
+        run: |
+          tools/switch/build-nvk.sh
+          rm -rf build/nvk
+          docker image prune -af
+      - name: Save the Vulkan driver
+        if: steps.nvk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/nvk-switch
+          key: ${{ steps.nvk.outputs.cache-primary-key }}
+      - name: Restore compiler cache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: build/.ccache
+          key: ccache-switch-aarch64-${{ github.sha }}
+          restore-keys: ccache-switch-aarch64-
+      - name: Configure the Switch build
+        run: >-
+          tools/switch/devkitpro.sh env CCACHE_DIR="$PWD/build/.ccache" cmake --preset switch
+          -DMSCHARGED_BUILD_CHANNEL=dev
+          -DMSCHARGED_BUILD_REPOSITORY=${{ github.repository }}
+          -DMSCHARGED_BUILD_PULL_REQUEST=0
+          -DMSCHARGED_BUILD_RUN=${{ github.run_id }}
+          -DMSCHARGED_BUILD_TIME=$(date -u +%s)
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Build the Switch program
+        run: >-
+          tools/switch/devkitpro.sh env CCACHE_DIR="$PWD/build/.ccache" CCACHE_BASEDIR="$CCACHE_BASEDIR"
+          CCACHE_NOHASHDIR="$CCACHE_NOHASHDIR" CCACHE_MAXSIZE="$CCACHE_MAXSIZE" CMAKE_BUILD_PARALLEL_LEVEL=4
+          cmake --build --preset switch
+      - name: Compiler cache statistics
+        if: always()
+        run: tools/switch/devkitpro.sh env CCACHE_DIR="$PWD/build/.ccache" ccache --show-stats || true
+      - name: Save compiler cache
+        if: always() && steps.ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/.ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+      - name: Package for the SD card
+        run: tools/switch/devkitpro.sh python3 -B tools/package_build.py --switch --build-dir build/switch --output-dir build/artifacts
+      - name: Upload the package
+        uses: actions/upload-artifact@v7
+        with:
+          name: recharged-nx-switch-aarch64
+          path: build/artifacts/*.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload debug ELF
+        uses: actions/upload-artifact@v7
+        with:
+          name: recharged-nx-switch-elf
+          path: build/switch/recharged.elf
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload configure diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: configure-switch-aarch64-${{ github.sha }}
+          path: build/switch/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: ignore
+          retention-days: 7
