@@ -1,6 +1,7 @@
 #include "dk_wgpu_objects.hpp"
 
 #include <dawn/native/DawnNative.h>
+#include <dawn/platform/DawnPlatform.h>
 #include <webgpu/webgpu.h>
 #include <webgpu/webgpu_cpp.h>
 
@@ -187,29 +188,75 @@ void BridgeStoreCache(const void* key, size_t keySize, const void* value, size_t
 
 }  // namespace
 
-// ---- dawn::native stubs ----
+// ---- dawn::native & dawn::platform bindings ----
 namespace dawn::native {
 
+DawnInstanceDescriptor::DawnInstanceDescriptor() {
+    sType = wgpu::SType::DawnInstanceDescriptor;
+}
+
+bool DawnInstanceDescriptor::operator==(const DawnInstanceDescriptor& rhs) const {
+    return sType == rhs.sType && nextInChain == rhs.nextInChain &&
+           additionalRuntimeSearchPathsCount == rhs.additionalRuntimeSearchPathsCount &&
+           additionalRuntimeSearchPaths == rhs.additionalRuntimeSearchPaths &&
+           platform == rhs.platform &&
+           backendValidationLevel == rhs.backendValidationLevel &&
+           beginCaptureOnStartup == rhs.beginCaptureOnStartup &&
+           loggingCallbackInfo.nextInChain == rhs.loggingCallbackInfo.nextInChain &&
+           loggingCallbackInfo.callback == rhs.loggingCallbackInfo.callback &&
+           loggingCallbackInfo.userdata1 == rhs.loggingCallbackInfo.userdata1 &&
+           loggingCallbackInfo.userdata2 == rhs.loggingCallbackInfo.userdata2;
+}
+
+Adapter::Adapter() = default;
+Adapter::Adapter(AdapterBase* impl) : mImpl(impl) {
+    if (mImpl) wgpuAdapterAddRef(reinterpret_cast<WGPUAdapter>(mImpl));
+}
 Adapter::~Adapter() {
-    if (mImpl) wgpuAdapterRelease(mImpl);
+    if (mImpl) wgpuAdapterRelease(reinterpret_cast<WGPUAdapter>(mImpl));
 }
 Adapter::Adapter(const Adapter& other) : mImpl(other.mImpl) {
-    if (mImpl) wgpuAdapterAddRef(mImpl);
+    if (mImpl) wgpuAdapterAddRef(reinterpret_cast<WGPUAdapter>(mImpl));
 }
 Adapter& Adapter::operator=(const Adapter& other) {
     if (this != &other) {
-        if (mImpl) wgpuAdapterRelease(mImpl);
+        if (mImpl) wgpuAdapterRelease(reinterpret_cast<WGPUAdapter>(mImpl));
         mImpl = other.mImpl;
-        if (mImpl) wgpuAdapterAddRef(mImpl);
+        if (mImpl) wgpuAdapterAddRef(reinterpret_cast<WGPUAdapter>(mImpl));
     }
     return *this;
 }
+void Adapter::SetUseTieredLimits(bool) {}
+bool Adapter::SupportsExternalImages() const {
+    return false;
+}
+Adapter::operator bool() const {
+    return mImpl != nullptr;
+}
+WGPUDevice Adapter::CreateDevice(const WGPUDeviceDescriptor* desc) {
+    return mImpl ? wgpuAdapterCreateDevice(reinterpret_cast<WGPUAdapter>(mImpl), desc) : nullptr;
+}
+WGPUDevice Adapter::CreateDevice(const wgpu::DeviceDescriptor* desc) {
+    return CreateDevice(reinterpret_cast<const WGPUDeviceDescriptor*>(desc));
+}
+WGPUAdapter Adapter::Get() const {
+    return reinterpret_cast<WGPUAdapter>(mImpl);
+}
+void Adapter::ResetInternalDeviceForTesting() {}
 
-Instance::Instance(const WGPUInstanceDescriptor* desc) : mImpl(wgpuCreateInstance(desc)) {}
+Instance::Instance(const WGPUInstanceDescriptor* desc)
+    : mImpl(reinterpret_cast<InstanceBase*>(wgpuCreateInstance(desc))) {}
 Instance::Instance(const wgpu::InstanceDescriptor* desc)
-    : mImpl(wgpuCreateInstance(reinterpret_cast<const WGPUInstanceDescriptor*>(desc))) {}
+    : mImpl(reinterpret_cast<InstanceBase*>(
+          wgpuCreateInstance(reinterpret_cast<const WGPUInstanceDescriptor*>(desc)))) {}
+Instance::Instance(InstanceBase* impl) : mImpl(impl) {
+    if (mImpl) wgpuInstanceAddRef(reinterpret_cast<WGPUInstance>(mImpl));
+}
 Instance::~Instance() {
-    if (mImpl) wgpuInstanceRelease(mImpl);
+    if (mImpl) wgpuInstanceRelease(reinterpret_cast<WGPUInstance>(mImpl));
+}
+WGPUInstance Instance::Get() const {
+    return reinterpret_cast<WGPUInstance>(mImpl);
 }
 
 std::vector<Adapter> Instance::EnumerateAdapters(const WGPURequestAdapterOptions*) const {
@@ -218,7 +265,8 @@ std::vector<Adapter> Instance::EnumerateAdapters(const WGPURequestAdapterOptions
     ad->instance = reinterpret_cast<DkInstance*>(mImpl);
     ad->instance->AddRef();
     std::vector<Adapter> out;
-    out.emplace_back(reinterpret_cast<WGPUAdapter>(ad));
+    out.emplace_back(reinterpret_cast<AdapterBase*>(ad));
+    ad->Release();
     return out;
 }
 
@@ -226,14 +274,71 @@ std::vector<Adapter> Instance::EnumerateAdapters(const wgpu::RequestAdapterOptio
     return EnumerateAdapters(reinterpret_cast<const WGPURequestAdapterOptions*>(options));
 }
 
+void Instance::SetBackendValidationLevel(BackendValidationLevel) {}
+void Instance::DisconnectDawnPlatform() {}
+
 std::vector<const char*> GetTogglesUsed(const wgpu::Adapter&) {
     return {};
 }
 std::vector<const char*> GetTogglesUsed(WGPUDevice) {
     return {};
 }
+bool DeviceTick(WGPUDevice device) {
+    wgpuDeviceTick(device);
+    return false;
+}
+bool InstanceProcessEvents(WGPUInstance instance) {
+    wgpuInstanceProcessEvents(instance);
+    return false;
+}
+void PerformIdleTasks(const wgpu::Device&) {}
+bool ReduceMemoryUsage(WGPUDevice) {
+    return false;
+}
+bool IsDeviceLost(WGPUDevice) {
+    return false;
+}
 
 }  // namespace dawn::native
+
+namespace dawn::platform {
+
+CachingInterface::CachingInterface() = default;
+CachingInterface::~CachingInterface() = default;
+Platform::Platform() = default;
+Platform::~Platform() = default;
+
+const unsigned char* Platform::GetTraceCategoryEnabledFlag(TraceCategory) {
+    static const unsigned char disabled = 0;
+    return &disabled;
+}
+double Platform::MonotonicallyIncreasingTime() {
+    return 0.0;
+}
+uint64_t Platform::AddTraceEvent(char, const unsigned char*, const char*, uint64_t, double, int,
+                                 const char**, const unsigned char*, const uint64_t*, unsigned char) {
+    return 0;
+}
+void Platform::HistogramCustomCounts(const char*, int, int, int, int) {}
+void Platform::HistogramCustomCountsHPC(const char*, int, int, int, int) {}
+void Platform::HistogramEnumeration(const char*, int, int) {}
+void Platform::HistogramSparse(const char*, int) {}
+void Platform::HistogramBoolean(const char*, bool) {}
+CachingInterface* Platform::GetCachingInterface() {
+    return nullptr;
+}
+std::unique_ptr<WorkerTaskPool> Platform::CreateWorkerTaskPool() {
+    return nullptr;
+}
+std::unique_ptr<JobHandle> WorkerTaskPool::PostWorkerJob(PostWorkerJobCallback, void*) {
+    return nullptr;
+}
+bool Platform::IsFeatureEnabled(Features) {
+    return false;
+}
+void Platform::ReportProgress() {}
+
+}  // namespace dawn::platform
 
 extern "C" {
 

@@ -81,7 +81,7 @@ jobs:
           cmake --build --preset switch
       - name: Compiler cache statistics
         if: always()
-        run: tools/switch/devkitpro.sh env CCACHE_DIR="$PWD/build/.ccache" ccache --show-stats || true
+        run: tools/switch/devkitpro.sh env CCACHE_DIR="$PWD/build/.ccache" CCACHE_MAXSIZE="$CCACHE_MAXSIZE" ccache --show-stats || true
       - name: Save compiler cache
         if: always() && steps.ccache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4

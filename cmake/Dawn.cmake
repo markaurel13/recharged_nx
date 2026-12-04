@@ -166,8 +166,6 @@ function(mscharged_add_dawn)
             "${_uam_local_obj}")
         add_library(dawn::webgpu_dawn ALIAS webgpu_dawn)
         target_compile_features(webgpu_dawn PRIVATE cxx_std_20)
-        target_include_directories(webgpu_dawn SYSTEM BEFORE PUBLIC
-            "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/switch/deko3d/include")
         target_include_directories(webgpu_dawn PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/switch/deko3d"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/switch/third_party/uam"
