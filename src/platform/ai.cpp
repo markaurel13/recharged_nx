@@ -88,7 +88,11 @@ int Frequency(u32 rate) { return rate == AI_SAMPLERATE_32KHZ ? 32000 : 48000; }
 // owner safe points; the output keeps this much transferred PCM beyond one
 // device pull and one DMA block so a short owner delay is not audible. It also
 // bounds DMA catch-up after a longer host stall.
+#if defined(__SWITCH__)
+constexpr std::uint64_t kDeliveryAllowanceNs = 60000000;
+#else
 constexpr std::uint64_t kDeliveryAllowanceNs = 12000000;
+#endif
 std::uint64_t AllowanceCells(int frequency) {
     return (kDeliveryAllowanceNs * std::uint64_t(frequency) / 1000000000ull + 7) / 8;
 }
