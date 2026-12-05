@@ -1,5 +1,4 @@
 #include "dk_core.hpp"
-#include "dk_shader.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -303,7 +302,6 @@ void Core::BeginFrameSlot() {
                                      sp.h, sp.w, sp.samples, sp.draws,
                                      sp.texW, sp.texH, sp.texFmt, sp.texMips, sp.pipeFlags,
                                      static_cast<unsigned long long>(sp.fsHash), dt / 1e6);
-                        DumpSlowShaderWgsl(sp.fsHash);
                         printedSlow = true;
                     }
                     continue;

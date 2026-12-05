@@ -8,7 +8,7 @@
 #include <cstring>
 
 namespace mscharged {
-std::atomic<uint32_t> g_dkAbTestMask{0};
+std::atomic<bool> g_dkPerfMode{false};
 }  // namespace mscharged
 
 namespace mscharged::dk {
@@ -318,7 +318,7 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
     const bool profileSlowDraws = (targetW >= 1280 && passDraws >= 2 && passDraws <= 32 && slot.profCpu != nullptr);
     uint32_t drawSeq = 0;
 
-    const uint32_t abMask = ::mscharged::g_dkAbTestMask.load(std::memory_order_relaxed);
+    const bool perfMode = ::mscharged::g_dkPerfMode.load(std::memory_order_relaxed);
 
     auto beginSlowDraw = [&](uint32_t count) -> int32_t {
         if (!profileSlowDraws || slot.profSpanCount >= FrameSlot::kMaxProfSpans) return -1;
@@ -359,8 +359,7 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
         sd.pipeFlags = (curPipe->colorState.blendEnableMask & 1u) |
                        ((curPipe->depthStencil.depthTestEnable & 1u) << 1) |
                        ((curPipe->depthStencil.depthWriteEnable & 1u) << 2) |
-                       ((curPipe->rasterizer.cullMode & 3u) << 3) |
-                       ((abMask & 3u) << 24);
+                       ((curPipe->rasterizer.cullMode & 3u) << 3);
         sd.fsHash = curPipe->hasFragment ? curPipe->fs.wgslHash : curPipe->vs.wgslHash;
         dkCmdBufReportCounter(cmdBuf, DkCounter_Timestamp,
                               slot.profGpu + static_cast<uint64_t>(sdIdx) * 32u);
@@ -447,24 +446,13 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
             ++g_dkCpuProf.draws;
             if (flushDrawState() && idxBuf && !idxBuf->destroyed) {
                 uint32_t drawCount = cmd.u[0];
-                const bool isSlowTarget = profileSlowDraws && curPipe->hasFragment &&
-                                          curPipe->fs.wgslHash == 0xd7a811a544b5d7a7ull && drawCount >= 36;
-                if (isSlowTarget && (abMask & 2u)) {
-                    static uint32_t s_zrLog = 0;
-                    if ((s_zrLog++ % 120u) == 0u) {
-                        std::fprintf(stderr, "[dk-ab] ZR skip #%u count=%u\n", drawSeq, drawCount);
-                    }
-                    ++drawSeq;
-                    break;
-                }
-                if (isSlowTarget && (abMask & 1u)) {
-                    const uint32_t q = std::max<uint32_t>(1u, (drawCount / 6u + 3u) / 4u);
-                    const uint32_t newCount = q * 6u;
-                    static uint32_t s_zlLog = 0;
-                    if ((s_zlLog++ % 120u) == 0u) {
-                        std::fprintf(stderr, "[dk-ab] ZL quarter #%u count=%u -> %u\n", drawSeq, drawCount, newCount);
-                    }
-                    drawCount = newCount;
+                // Performance mode: cap massive full-screen blended particle/trail overdraw
+                // in low-draw cinematic sequences (Megastrike shot & goalie save) to keep 60 FPS.
+                if (perfMode && profileSlowDraws && curPipe->hasFragment &&
+                    curPipe->fs.wgslHash == 0xd7a811a544b5d7a7ull && drawCount >= 36 && (drawCount % 6u) == 0u) {
+                    const uint32_t quads = drawCount / 6u;
+                    const uint32_t targetQuads = std::min<uint32_t>(5u, std::max<uint32_t>(2u, (quads + 4u) / 5u));
+                    drawCount = targetQuads * 6u;
                 }
                 const int32_t sdIdx = beginSlowDraw(drawCount);
                 dkCmdBufDrawIndexed(cmdBuf, curPipe->primitive, drawCount, cmd.u[1], cmd.u[2], cmd.i0, cmd.u[3]);
