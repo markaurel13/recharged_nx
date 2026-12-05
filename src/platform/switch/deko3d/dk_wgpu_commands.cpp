@@ -465,6 +465,58 @@ void ExecuteComputePass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const std::vector<Re
 
 void ExecuteOp(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedOp& op, uint64_t& lastDescEpoch,
                uint64_t& lastCodeEpoch) {
+    FrameSlot& slot = dev->core.ActiveSlot();
+    int32_t profIdx = -1;
+    if (slot.profGpu && slot.profSpanCount < FrameSlot::kMaxProfSpans) {
+        ProfSpan sp{};
+        bool track = true;
+        switch (op.kind) {
+        case RecordedCmdKind::RenderPass: {
+            uint16_t w = 0, h = 0;
+            uint8_t samples = 1;
+            for (const auto& c : op.renderPass.colors) {
+                if (c.view && c.view->texture) {
+                    w = static_cast<uint16_t>(c.view->texture->width);
+                    h = static_cast<uint16_t>(c.view->texture->height);
+                    samples = static_cast<uint8_t>(c.view->texture->sampleCount);
+                    break;
+                }
+            }
+            if (w == 0 && op.renderPass.depthView && op.renderPass.depthView->texture) {
+                w = static_cast<uint16_t>(op.renderPass.depthView->texture->width);
+                h = static_cast<uint16_t>(op.renderPass.depthView->texture->height);
+                samples = static_cast<uint8_t>(op.renderPass.depthView->texture->sampleCount);
+            }
+            uint32_t draws = 0;
+            for (const auto& cmd : op.renderPass.cmds) {
+                if (cmd.kind == RecordedPassCmd::Kind::Draw || cmd.kind == RecordedPassCmd::Kind::DrawIndexed ||
+                    cmd.kind == RecordedPassCmd::Kind::DrawIndirect ||
+                    cmd.kind == RecordedPassCmd::Kind::DrawIndexedIndirect) {
+                    ++draws;
+                }
+            }
+            sp.kind = (w >= 640 && h >= 480) ? ProfKind::PassMain : ProfKind::PassOff;
+            sp.w = w;
+            sp.h = h;
+            sp.samples = samples;
+            sp.draws = draws;
+            break;
+        }
+        case RecordedCmdKind::ComputePass: sp.kind = ProfKind::Compute; break;
+        case RecordedCmdKind::CopyBufToBuf: sp.kind = ProfKind::CopyB2B; break;
+        case RecordedCmdKind::CopyBufToTex: sp.kind = ProfKind::CopyB2T; break;
+        case RecordedCmdKind::CopyTexToBuf: sp.kind = ProfKind::CopyT2B; break;
+        case RecordedCmdKind::CopyTexToTex: sp.kind = ProfKind::CopyT2T; break;
+        case RecordedCmdKind::ClearBuf: sp.kind = ProfKind::ClearBuf; break;
+        default: track = false; break;
+        }
+        if (track) {
+            profIdx = static_cast<int32_t>(slot.profSpanCount++);
+            slot.profSpans[profIdx] = sp;
+            dkCmdBufReportCounter(cmdBuf, DkCounter_Timestamp,
+                                  slot.profGpu + static_cast<uint64_t>(profIdx * 2) * sizeof(uint64_t));
+        }
+    }
     switch (op.kind) {
     case RecordedCmdKind::RenderPass:
         ExecuteRenderPass(dev, cmdBuf, op.renderPass, lastDescEpoch, lastCodeEpoch);
@@ -571,6 +623,10 @@ void ExecuteOp(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedOp& op, uint64_
             }
         }
         break;
+    }
+    if (profIdx >= 0) {
+        dkCmdBufReportCounter(cmdBuf, DkCounter_Timestamp,
+                              slot.profGpu + static_cast<uint64_t>(profIdx * 2 + 1) * sizeof(uint64_t));
     }
 }
 

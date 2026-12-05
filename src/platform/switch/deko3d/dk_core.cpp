@@ -115,6 +115,12 @@ bool Core::Initialize() {
         }
         slot.uploadCpu = static_cast<uint8_t*>(dkMemBlockGetCpuAddr(slot.uploadMem));
         slot.uploadGpu = dkMemBlockGetGpuAddr(slot.uploadMem);
+        slot.profMem =
+            CreateMemBlock(4096u, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached, "prof");
+        if (slot.profMem) {
+            slot.profCpu = static_cast<uint64_t*>(dkMemBlockGetCpuAddr(slot.profMem));
+            slot.profGpu = dkMemBlockGetGpuAddr(slot.profMem);
+        }
 
         g_cmdCallbacks[i] = {this, i};
         DkCmdBufMaker cmdMaker;
@@ -157,6 +163,13 @@ void Core::Shutdown() {
             dkMemBlockDestroy(slot.uploadMem);
             slot.uploadMem = nullptr;
         }
+        if (slot.profMem) {
+            dkMemBlockDestroy(slot.profMem);
+            slot.profMem = nullptr;
+        }
+        slot.profCpu = nullptr;
+        slot.profGpu = 0;
+        slot.profSpanCount = 0;
         slot.uploadCpu = nullptr;
         slot.uploadGpu = 0;
         slot.uploadOffset = 0;
@@ -255,7 +268,53 @@ void Core::BeginFrameSlot() {
     if (slot.fencePending) {
         dkFenceWait(&slot.fence, -1);
         slot.fencePending = false;
+        if (slot.profCpu && slot.profSpanCount > 0) {
+            static struct {
+                uint64_t ns[8]{};
+                uint64_t passes = 0;
+                uint64_t draws = 0;
+                uint32_t frames = 0;
+                uint32_t msaaMax = 1;
+                uint32_t maxW = 0;
+                uint32_t maxH = 0;
+            } s_gpuProf;
+            armDCacheInvalidate(slot.profCpu, slot.profSpanCount * 2u * sizeof(uint64_t));
+            for (uint32_t i = 0; i < slot.profSpanCount; ++i) {
+                const uint64_t t0 = slot.profCpu[i * 2u];
+                const uint64_t t1 = slot.profCpu[i * 2u + 1u];
+                const uint64_t dt = (t1 >= t0) ? dkTimestampToNs(t1 - t0) : 0;
+                const ProfSpan& sp = slot.profSpans[i];
+                s_gpuProf.ns[static_cast<size_t>(sp.kind)] += dt;
+                if (sp.kind == ProfKind::PassMain || sp.kind == ProfKind::PassOff) {
+                    ++s_gpuProf.passes;
+                    s_gpuProf.draws += sp.draws;
+                    if (sp.samples > s_gpuProf.msaaMax) s_gpuProf.msaaMax = sp.samples;
+                    if (sp.w > s_gpuProf.maxW) s_gpuProf.maxW = sp.w;
+                    if (sp.h > s_gpuProf.maxH) s_gpuProf.maxH = sp.h;
+                }
+            }
+            if (++s_gpuProf.frames >= 120) {
+                const double inv = 1.0 / (static_cast<double>(s_gpuProf.frames) * 1e6);
+                uint64_t totalNs = 0;
+                for (uint64_t v : s_gpuProf.ns) totalNs += v;
+                std::fprintf(
+                    stderr,
+                    "[dk-gpu] total=%.2fms main=%.2f off=%.2f b2b=%.2f b2t=%.2f t2t=%.2f comp=%.2f passes=%.1f draws=%.0f msaa=%u max=%ux%u\n",
+                    totalNs * inv,
+                    s_gpuProf.ns[static_cast<size_t>(ProfKind::PassMain)] * inv,
+                    s_gpuProf.ns[static_cast<size_t>(ProfKind::PassOff)] * inv,
+                    s_gpuProf.ns[static_cast<size_t>(ProfKind::CopyB2B)] * inv,
+                    s_gpuProf.ns[static_cast<size_t>(ProfKind::CopyB2T)] * inv,
+                    s_gpuProf.ns[static_cast<size_t>(ProfKind::CopyT2T)] * inv,
+                    s_gpuProf.ns[static_cast<size_t>(ProfKind::Compute)] * inv,
+                    static_cast<double>(s_gpuProf.passes) / s_gpuProf.frames,
+                    static_cast<double>(s_gpuProf.draws) / s_gpuProf.frames,
+                    s_gpuProf.msaaMax, s_gpuProf.maxW, s_gpuProf.maxH);
+                s_gpuProf = {};
+            }
+        }
     }
+    slot.profSpanCount = 0;
     FlushDeferredSlot(slot);
     dkCmdBufClear(slot.cmdBuf);
     dkCmdBufAddMemory(slot.cmdBuf, slot.cmdMem, 0, FrameSlot::kCmdMemSize - FrameSlot::kCmdMemSlack);

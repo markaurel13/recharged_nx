@@ -32,10 +32,30 @@ struct UploadSlice {
     uint32_t size = 0;
 };
 
+enum class ProfKind : uint8_t {
+    PassMain = 0,
+    PassOff = 1,
+    CopyB2B = 2,
+    CopyB2T = 3,
+    CopyT2B = 4,
+    CopyT2T = 5,
+    Compute = 6,
+    ClearBuf = 7,
+};
+
+struct ProfSpan {
+    ProfKind kind = ProfKind::PassOff;
+    uint16_t w = 0;
+    uint16_t h = 0;
+    uint8_t samples = 1;
+    uint32_t draws = 0;
+};
+
 struct FrameSlot {
     static constexpr uint32_t kCmdMemSize = 4u * 1024u * 1024u;
     static constexpr uint32_t kCmdMemSlack = 256u; // deko3d 0.5.0 overrun slack
     static constexpr uint32_t kUploadSize = 16u * 1024u * 1024u;
+    static constexpr uint32_t kMaxProfSpans = 64u;
 
     DkCmdBuf cmdBuf = nullptr;
     DkMemBlock cmdMem = nullptr;
@@ -55,6 +75,12 @@ struct FrameSlot {
     std::vector<ImageAlloc> deferredImages;
     std::vector<uint32_t> deferredImageDescs;
     std::vector<uint32_t> deferredSamplerDescs;
+
+    DkMemBlock profMem = nullptr;
+    uint64_t* profCpu = nullptr;
+    DkGpuAddr profGpu = 0;
+    uint32_t profSpanCount = 0;
+    ProfSpan profSpans[kMaxProfSpans]{};
 };
 
 class Core {
