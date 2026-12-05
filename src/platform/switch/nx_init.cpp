@@ -70,10 +70,13 @@ void EnsureSystemCore()
         if (g_sys_state.load(std::memory_order_relaxed) == 0) ReadSystemCore();
     }
 }
+}
 
 extern "C" int __system_argc;
 extern "C" char** __system_argv;
 
+namespace
+{
 bool SphairaForwarderOfThisNro(u64 program)
 {
     if (__system_argc <= 0 || !__system_argv || !__system_argv[0] || !__system_argv[0][0]) return false;
