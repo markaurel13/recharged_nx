@@ -90,11 +90,17 @@ jobs:
           key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: Package for the SD card
         run: tools/switch/devkitpro.sh python3 -B tools/package_build.py --switch --build-dir build/switch --output-dir build/artifacts
+      - name: Export Switch symbol table for profiling
+        run: >-
+          tools/switch/devkitpro.sh bash -c
+          '/opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm -n -C --defined-only build/switch/recharged.elf | grep -E " [TtWw] " > build/artifacts/recharged.syms.txt || true'
       - name: Upload the package
         uses: actions/upload-artifact@v7
         with:
           name: recharged-nx-switch-aarch64
-          path: build/artifacts/*.zip
+          path: |
+            build/artifacts/*.zip
+            build/artifacts/*.txt
           archive: false
           if-no-files-found: error
           retention-days: 14

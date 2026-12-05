@@ -17,6 +17,7 @@
 #include <string>
 #include <sys/iosupport.h>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -74,9 +75,115 @@ void EnsureSystemCore()
 
 extern "C" int __system_argc;
 extern "C" char** __system_argv;
+extern "C" char __executable_start[];
 
 namespace
 {
+Handle g_main_thread = INVALID_HANDLE;
+std::mutex g_threads_lock;
+Handle g_created_handles[32]{};
+int g_created_count = 0;
+std::atomic<bool> g_sampler_started{false};
+std::atomic<bool> g_sampler_stop{false};
+std::thread g_sampler_thread;
+
+struct PcBucket {
+    u64 addr;
+    u32 hits;
+};
+
+void RecordPc(PcBucket* table, int cap, u64 addr) noexcept
+{
+    if (!addr) return;
+    for (int i = 0; i < cap; ++i)
+    {
+        if (table[i].addr == addr) { ++table[i].hits; return; }
+        if (table[i].addr == 0) { table[i].addr = addr; table[i].hits = 1; return; }
+    }
+}
+
+void DumpTopPcs(const char* tag, PcBucket* table, int cap, u32 total, u64 base) noexcept
+{
+    if (total == 0) return;
+    std::fprintf(stderr, "[%s] base=0x%llx total=%u", tag, static_cast<unsigned long long>(base), total);
+    for (int k = 0; k < 12; ++k)
+    {
+        int best = -1;
+        for (int i = 0; i < cap && table[i].addr != 0; ++i)
+        {
+            if (best < 0 || table[i].hits > table[best].hits) best = i;
+        }
+        if (best < 0 || table[best].hits == 0) break;
+        const u64 off = table[best].addr >= base ? (table[best].addr - base) : table[best].addr;
+        std::fprintf(stderr, " 0x%llx:%u", static_cast<unsigned long long>(off), table[best].hits);
+        table[best].hits = 0;
+    }
+    std::fprintf(stderr, "\n");
+    std::memset(table, 0, sizeof(PcBucket) * static_cast<std::size_t>(cap));
+}
+
+void SamplerLoop() noexcept
+{
+    svcSetThreadCoreMask(CUR_THREAD_HANDLE, 2, 0x4u);
+    svcSetThreadPriority(CUR_THREAD_HANDLE, 0x3A);
+    const u64 base = reinterpret_cast<u64>(__executable_start);
+    constexpr int kCap = 2048;
+    static PcBucket mainPc[kCap]{};
+    static PcBucket fifoPc[kCap]{};
+    u32 mainTotal = 0, fifoTotal = 0;
+    Handle fifoHandle = INVALID_HANDLE;
+    while (!g_sampler_stop.load(std::memory_order_acquire))
+    {
+        svcSleepThread(2000000LL);
+        if (g_main_thread != INVALID_HANDLE)
+        {
+            if (R_SUCCEEDED(svcSetThreadActivity(g_main_thread, ThreadActivity_Paused)))
+            {
+                ThreadContext ctx{};
+                if (R_SUCCEEDED(svcGetThreadContext3(&ctx, g_main_thread)))
+                {
+                    RecordPc(mainPc, kCap, ctx.pc.x & ~3ULL);
+                    ++mainTotal;
+                }
+                svcSetThreadActivity(g_main_thread, ThreadActivity_Runnable);
+            }
+        }
+        if (fifoHandle == INVALID_HANDLE)
+        {
+            std::lock_guard<std::mutex> lock(g_threads_lock);
+            for (int i = 0; i < g_created_count; ++i)
+            {
+                s32 pref = 0;
+                u64 mask = 0;
+                if (R_SUCCEEDED(svcGetThreadCoreMask(&pref, &mask, g_created_handles[i])) && (mask & 0xFu) == 0x2u)
+                {
+                    fifoHandle = g_created_handles[i];
+                    break;
+                }
+            }
+        }
+        if (fifoHandle != INVALID_HANDLE)
+        {
+            if (R_SUCCEEDED(svcSetThreadActivity(fifoHandle, ThreadActivity_Paused)))
+            {
+                ThreadContext ctx{};
+                if (R_SUCCEEDED(svcGetThreadContext3(&ctx, fifoHandle)))
+                {
+                    RecordPc(fifoPc, kCap, ctx.pc.x & ~3ULL);
+                    ++fifoTotal;
+                }
+                svcSetThreadActivity(fifoHandle, ThreadActivity_Runnable);
+            }
+        }
+        if (mainTotal >= 2500)
+        {
+            DumpTopPcs("pc-main", mainPc, kCap, mainTotal, base);
+            DumpTopPcs("pc-fifo", fifoPc, kCap, fifoTotal, base);
+            mainTotal = fifoTotal = 0;
+        }
+    }
+}
+
 bool SphairaForwarderOfThisNro(u64 program)
 {
     if (__system_argc <= 0 || !__system_argv || !__system_argv[0] || !__system_argv[0][0]) return false;
@@ -156,6 +263,7 @@ extern "C" Result __wrap_svcSetThreadCoreMask(Handle handle, s32 preferred_core,
 
 extern "C" void userAppInit(void)
 {
+    g_main_thread = threadGetCurHandle();
     // Sockets for LAN play, and the console output under `nxlink -s`.
     if (R_SUCCEEDED(socketInitializeDefault())) g_nxlink = nxlinkStdio();
 
@@ -203,6 +311,10 @@ extern "C" void userAppInit(void)
 extern "C" void charged_switch_end_startup_boost(void)
 {
     SetCpuBoost(false);
+    if (!g_sampler_started.exchange(true, std::memory_order_acq_rel))
+    {
+        g_sampler_thread = std::thread(SamplerLoop);
+    }
 }
 
 // The game's loading states show only a loading screen, which hardly uses the
@@ -216,7 +328,9 @@ extern "C" void charged_switch_follow_loading(unsigned task_state)
 
 extern "C" void userAppExit(void)
 {
-    charged_switch_end_startup_boost();
+    g_sampler_stop.store(true, std::memory_order_release);
+    if (g_sampler_thread.joinable()) g_sampler_thread.join();
+    SetCpuBoost(false);
     appletUnlockExit();
     if (g_nxlink >= 0) close(g_nxlink);
     socketExit();
@@ -240,7 +354,14 @@ extern "C" int __wrap_pthread_create(pthread_t* thread, const pthread_attr_t* at
     else
         pthread_attr_init(&sized);
     if (size == 0) pthread_attr_setstacksize(&sized, 8u << 20);
-    return __real_pthread_create(thread, &sized, start, arg);
+    const int rc = __real_pthread_create(thread, &sized, start, arg);
+    if (rc == 0 && thread != nullptr && *thread != nullptr)
+    {
+        std::lock_guard<std::mutex> lock(g_threads_lock);
+        if (g_created_count < 32)
+            g_created_handles[g_created_count++] = reinterpret_cast<Thread*>(*thread)->handle;
+    }
+    return rc;
 }
 
 // libnx has no thread detach: newlib's pthread_detach fails (ENOSYS), so
