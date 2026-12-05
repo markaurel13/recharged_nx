@@ -1,191 +1,86 @@
-diff --git a/lib/gfx/recording.cpp b/lib/gfx/recording.cpp
-index d46ae5a..ca97d64 100644
---- a/lib/gfx/recording.cpp
-+++ b/lib/gfx/recording.cpp
-@@ -1424,8 +1424,9 @@ uint8_t* reserve_indices(size_t length, size_t alignment, Range& range) {
-     return nullptr;
-   }
-   auto& indices = current_frame_packet().indices;
--  range = map(indices, length, alignment);
--  return indices.data() + range.offset;
-+  uint8_t* out = indices.append_aligned_raw(alignment, length);
-+  range = {static_cast<uint32_t>(out - indices.data()), static_cast<uint32_t>(length)};
-+  return out;
- }
- 
- Range push_uniform(const uint8_t* data, size_t length) {
+diff --git a/lib/gfx/encoding.cpp b/lib/gfx/encoding.cpp
+index dd8a712..6168842 100644
+--- a/lib/gfx/encoding.cpp
++++ b/lib/gfx/encoding.cpp
+@@ -464,7 +464,11 @@ bool encode_frame_buffer_copies(wgpu::CommandEncoder& cmd, const FramePacket& fr
+     // buffer copy by trial division of its 16-byte block count (thousands of
+     // divisions for an odd count); a multiple of 16384 blocks takes a few.
+     // The padding stays inside the region, past every range a command reads.
++#ifdef __SWITCH__
++    constexpr uint64_t CopyBlock = 16;
++#else
+     constexpr uint64_t CopyBlock = 256 * 1024;
++#endif
+     const uint64_t end = std::min<uint64_t>(AURORA_ALIGN(static_cast<uint64_t>(size), CopyBlock), capacity);
+     cmd.CopyBufferToBuffer(staging_buffer(frame.stagingBuffer), stagingOffset, dst, 0, end);
+     copied = true;
 diff --git a/lib/gx/command_processor.cpp b/lib/gx/command_processor.cpp
-index 604e42a..a24ebd0 100644
+index 604e42a..45efd9c 100644
 --- a/lib/gx/command_processor.cpp
 +++ b/lib/gx/command_processor.cpp
-@@ -30,70 +30,83 @@ namespace {
- constexpr Module Log{"aurora::gx::fifo"};
- u64 currentDrawReceipt = 0;
+@@ -18,6 +18,7 @@
+ #include <absl/container/flat_hash_map.h>
  
--u16 prepare_idx_buffer(ByteBuffer& buf, GXPrimitive prim, u16 vtxStart, u16 vtxCount) noexcept {
-+u32 merged_index_count(GXPrimitive prim, u16 vtxCount) noexcept {
-+  switch (prim) {
-+  case GX_QUADS:
-+    return (static_cast<u32>(vtxCount) / 4u) * 6u;
-+  case GX_TRIANGLES:
-+    return vtxCount;
-+  case GX_TRIANGLEFAN:
-+  case GX_TRIANGLESTRIP:
-+    return vtxCount < 3 ? vtxCount : 3u + (static_cast<u32>(vtxCount) - 3u) * 3u;
-+  case GX_LINES:
-+  case GX_LINESTRIP:
-+  case GX_POINTS:
-+    return 6u;
-+  default:
-+    UNLIKELY FATAL("unsupported primitive type {}", static_cast<u32>(prim));
-+  }
-+}
-+
-+u16 write_merged_indices(u16* out, GXPrimitive prim, u16 vtxStart, u16 vtxCount) noexcept {
-   u16 numIndices = 0;
-   if (prim == GX_QUADS) {
--    buf.reserve_extra((vtxCount / 4) * 6 * sizeof(u16));
--
--    for (u16 v = 0; v < vtxCount; v += 4) {
--      u16 idx0 = vtxStart + v;
--      u16 idx1 = vtxStart + v + 1;
--      u16 idx2 = vtxStart + v + 2;
--      u16 idx3 = vtxStart + v + 3;
--
--      buf.append(idx0);
--      buf.append(idx1);
--      buf.append(idx2);
--      numIndices += 3;
--
--      buf.append(idx2);
--      buf.append(idx3);
--      buf.append(idx0);
--      numIndices += 3;
-+    const u16 quadsEnd = static_cast<u16>(vtxCount & ~3u);
-+    for (u16 v = 0; v < quadsEnd; v += 4) {
-+      const u16 idx0 = static_cast<u16>(vtxStart + v);
-+      const u16 idx1 = static_cast<u16>(idx0 + 1);
-+      const u16 idx2 = static_cast<u16>(idx0 + 2);
-+      const u16 idx3 = static_cast<u16>(idx0 + 3);
-+      out[0] = idx0;
-+      out[1] = idx1;
-+      out[2] = idx2;
-+      out[3] = idx2;
-+      out[4] = idx3;
-+      out[5] = idx0;
-+      out += 6;
-+      numIndices += 6;
-     }
-   } else if (prim == GX_TRIANGLES) {
--    buf.reserve_extra(vtxCount * sizeof(u16));
-     for (u16 v = 0; v < vtxCount; ++v) {
--      const u16 idx = vtxStart + v;
--      buf.append(idx);
--      ++numIndices;
-+      out[v] = static_cast<u16>(vtxStart + v);
-     }
-+    numIndices = vtxCount;
-   } else if (prim == GX_TRIANGLEFAN) {
--    buf.reserve_extra(((u32(vtxCount) - 3) * 3 + 3) * sizeof(u16));
-     for (u16 v = 0; v < vtxCount; ++v) {
--      const u16 idx = vtxStart + v;
-+      const u16 idx = static_cast<u16>(vtxStart + v);
-       if (v < 3) {
--        buf.append(idx);
-+        *out++ = idx;
-         ++numIndices;
-         continue;
-       }
--      buf.append(std::array{vtxStart, static_cast<u16>(idx - 1), idx});
-+      out[0] = vtxStart;
-+      out[1] = static_cast<u16>(idx - 1);
-+      out[2] = idx;
-+      out += 3;
-       numIndices += 3;
-     }
-   } else if (prim == GX_TRIANGLESTRIP) {
--    buf.reserve_extra(((static_cast<u32>(vtxCount) - 3) * 3 + 3) * sizeof(u16));
-     for (u16 v = 0; v < vtxCount; ++v) {
--      const u16 idx = vtxStart + v;
-+      const u16 idx = static_cast<u16>(vtxStart + v);
-       if (v < 3) {
--        buf.append(idx);
-+        *out++ = idx;
-         ++numIndices;
-         continue;
-       }
-       if ((v & 1) == 0) {
--        buf.append(std::array{static_cast<u16>(idx - 2), static_cast<u16>(idx - 1), idx});
-+        out[0] = static_cast<u16>(idx - 2);
-+        out[1] = static_cast<u16>(idx - 1);
-       } else {
--        buf.append(std::array{static_cast<u16>(idx - 1), static_cast<u16>(idx - 2), idx});
-+        out[0] = static_cast<u16>(idx - 1);
-+        out[1] = static_cast<u16>(idx - 2);
-       }
-+      out[2] = idx;
-+      out += 3;
-       numIndices += 3;
-     }
-   } else if (prim == GX_LINES || prim == GX_LINESTRIP || prim == GX_POINTS) {
--    buf.reserve_extra(6 * sizeof(u16));
--    buf.append<u16>(0);
--    buf.append<u16>(1);
--    buf.append<u16>(3);
--    buf.append<u16>(3);
--    buf.append<u16>(2);
--    buf.append<u16>(0);
-+    static constexpr u16 Expansion[6] = {0, 1, 3, 3, 2, 0};
-+    std::memcpy(out, Expansion, sizeof(Expansion));
-     numIndices = 6;
-   } else
-     UNLIKELY FATAL("unsupported primitive type {}", static_cast<u32>(prim));
-@@ -778,17 +791,23 @@ static void draw_prim(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, ByteReader&
-   // Try to merge with previous draw call
-   if (canMerge) {
-     u32 numIndices = 0;
--    gfx::Range idxRange;
--    static ByteBuffer idxBuf;
-+    gfx::Range idxRange{};
-     const bool hadIndexRange = lastDraw->idxRange.size != 0;
--    if (lastDraw->indexCount == 0 && prim != GX_TRIANGLES) {
--      // Generate triangle index buffer for previous draw
--      lastDraw->indexCount = prepare_idx_buffer(idxBuf, GX_TRIANGLES, 0, lastDraw->vtxCount);
-+    const bool needPrevTri = (lastDraw->indexCount == 0 && prim != GX_TRIANGLES);
-+    const u32 prevCount = needPrevTri ? static_cast<u32>(lastDraw->vtxCount) : 0u;
-+    if (needPrevTri) {
-+      lastDraw->indexCount = prevCount;
-     }
-     if (lastDraw->indexCount != 0) {
--      numIndices += prepare_idx_buffer(idxBuf, prim, lastDraw->vtxCount, vtxCount);
--      idxRange = gfx::push_indices(idxBuf.data(), idxBuf.size(), hadIndexRange ? 0 : 4);
--      idxBuf.clear();
-+      const u32 curCount = merged_index_count(prim, vtxCount);
-+      const u32 totalCount = prevCount + curCount;
-+      if (auto* out = gfx::reserve_indices(totalCount * sizeof(u16), hadIndexRange ? 0 : 4, idxRange)) {
-+        if (needPrevTri) {
-+          write_merged_indices(reinterpret_cast<u16*>(out), GX_TRIANGLES, 0, static_cast<u16>(lastDraw->vtxCount));
-+          out += prevCount * sizeof(u16);
-+        }
-+        numIndices = write_merged_indices(reinterpret_cast<u16*>(out), prim, lastDraw->vtxCount, vtxCount);
-+      }
-     }
-     CHECK(lastDraw->vertRange.offset + lastDraw->vertRange.size == vertRange.offset,
-           "Non-consecutive vertex ranges ({} < {})", lastDraw->vertRange.offset + lastDraw->vertRange.size,
-diff --git a/lib/gx/regs.cpp b/lib/gx/regs.cpp
-index 80577da..a955a29 100644
---- a/lib/gx/regs.cpp
-+++ b/lib/gx/regs.cpp
-@@ -960,8 +960,10 @@ void handle_bp(u32 value) noexcept {
+ #include <algorithm>
++#include <array>
+ #include <bit>
+ #include <cstring>
+ #include <cmath>
+@@ -201,11 +202,15 @@ u64 sUniformCoPlanarGeneration = 0;
+ // Triangle index lists already staged in the current packet, by primitive and
+ // vertex count; an unmerged draw's list depends on nothing else.
+ struct IndexList {
+-  gfx::Range range;
++  u64 stamp = 0;
++  u32 key = 0;
++  gfx::Range range{};
+   u32 count = 0;
+ };
+-absl::flat_hash_map<u32, IndexList> sIndexLists;
++constexpr size_t kIndexListCacheSize = 512;
++std::array<IndexList, kIndexListCacheSize> sIndexLists{};
+ uint32_t sIndexListsFrame = UINT32_MAX;
++uint64_t sIndexListEpoch = 1;
  
-   auto& cache = g_gxState.bpRegCache;
-   const u32 ssMask = cache[0xFE];
--  cache[0xFE] = 0x00FFFFFF;
--  value = (regId << 24) | (((cache[regId] & ~ssMask) | (value & ssMask)) & 0x00FFFFFF);
-+  if (ssMask != 0x00FFFFFF) [[unlikely]] {
-+    cache[0xFE] = 0x00FFFFFF;
-+    value = (regId << 24) | (((cache[regId] & ~ssMask) | (value & ssMask)) & 0x00FFFFFF);
-+  }
+ FogRangeLutKey fog_range_lut_key() noexcept {
+   const auto& state = g_gxState.fog;
+@@ -719,20 +724,23 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, g
+   if (prim != GX_TRIANGLES) {
+     ZoneScopedN("build idx buffer");
+     const u32 key = static_cast<u32>(prim) << 16 | vtxCount;
+-    if (sIndexListsFrame != gfx::current_frame()) {
+-      sIndexLists.clear();
+-      sIndexListsFrame = gfx::current_frame();
++    const u32 frameId = gfx::current_frame();
++    if (sIndexListsFrame != frameId) {
++      ++sIndexListEpoch;
++      sIndexListsFrame = frameId;
+     }
+-    if (const auto it = sIndexLists.find(key); it != sIndexLists.end()) {
+-      idxRange = it->second.range;
+-      numIndices = it->second.count;
++    const size_t slot = ((static_cast<size_t>(prim) * 131u) ^ static_cast<size_t>(vtxCount)) & (kIndexListCacheSize - 1u);
++    auto& entry = sIndexLists[slot];
++    if (entry.stamp == sIndexListEpoch && entry.key == key) {
++      idxRange = entry.range;
++      numIndices = entry.count;
+     } else {
+       const u32 count = index_list_count(prim, vtxCount);
+       if (auto* out = gfx::reserve_indices(count * sizeof(u16), 4, idxRange)) {
+         write_index_list(reinterpret_cast<u16*>(out), prim, vtxCount);
+       }
+       numIndices = static_cast<u16>(count);
+-      sIndexLists.emplace(key, IndexList{idxRange, numIndices});
++      entry = IndexList{sIndexListEpoch, key, idxRange, numIndices};
+     }
+   }
  
-   const RegHandler& reg = kBpRegs[regId];
-   if (g_gxState.bpRegValid.test(regId) && cache[regId] == value && !reg.alwaysHandle) {
+@@ -1046,7 +1054,7 @@ void handle_aurora(ByteReader& reader) noexcept {
+ 
+ void clear_draw_cache(bool resetReceipt) noexcept {
+   if (resetReceipt) currentDrawReceipt = 0;
+-  sIndexLists.clear();
++  ++sIndexListEpoch;
+   sDrawCache.bindGeneration = 0;
+   sDrawCache.uniformRange = {};
+   sDrawCache.fogRange = {};

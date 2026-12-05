@@ -348,6 +348,34 @@ void Core::BeginFrameSlot() {
                                          b.ns * inv, b.count * invF, b.draws * invF);
                 }
                 std::fprintf(stderr, "%s\n", passBuf);
+                // Print top 4 slowest individual spans from the current slot
+                struct TopSpan {
+                    uint32_t idx = 0;
+                    uint16_t w = 0;
+                    uint16_t h = 0;
+                    uint32_t draws = 0;
+                    uint64_t ns = 0;
+                    uint8_t kind = 0;
+                } top[4]{};
+                for (uint32_t i = 0; i < slot.profSpanCount; ++i) {
+                    const uint64_t t0 = slot.profCpu[i * 4u + 1u];
+                    const uint64_t t1 = slot.profCpu[i * 4u + 3u];
+                    const uint64_t dt = (t1 >= t0) ? dkTimestampToNs(t1 - t0) : 0;
+                    const ProfSpan& sp = slot.profSpans[i];
+                    if (dt > top[3].ns) {
+                        top[3] = {i, sp.w, sp.h, sp.draws, dt, static_cast<uint8_t>(sp.kind)};
+                        for (int j = 2; j >= 0; --j) {
+                            if (top[j + 1].ns > top[j].ns) std::swap(top[j + 1], top[j]);
+                        }
+                    }
+                }
+                std::fprintf(
+                    stderr,
+                    "[dk-top] #%u(%ux%u,%ud,k%u)=%.2fms #%u(%ux%u,%ud,k%u)=%.2fms #%u(%ux%u,%ud,k%u)=%.2fms #%u(%ux%u,%ud,k%u)=%.2fms\n",
+                    top[0].idx, top[0].w, top[0].h, top[0].draws, top[0].kind, top[0].ns / 1e6,
+                    top[1].idx, top[1].w, top[1].h, top[1].draws, top[1].kind, top[1].ns / 1e6,
+                    top[2].idx, top[2].w, top[2].h, top[2].draws, top[2].kind, top[2].ns / 1e6,
+                    top[3].idx, top[3].w, top[3].h, top[3].draws, top[3].kind, top[3].ns / 1e6);
                 s_gpuProf = {};
             }
         }
