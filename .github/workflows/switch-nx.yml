@@ -98,11 +98,17 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: recharged-nx-switch-aarch64
-          path: |
-            build/artifacts/*.zip
-            build/artifacts/*.txt
+          path: build/artifacts/*.zip
           archive: false
           if-no-files-found: error
+          retention-days: 14
+      - name: Upload symbol table
+        uses: actions/upload-artifact@v7
+        with:
+          name: recharged-nx-switch-syms
+          path: build/artifacts/recharged.syms.txt
+          archive: false
+          if-no-files-found: ignore
           retention-days: 14
       - name: Upload debug ELF
         uses: actions/upload-artifact@v7
