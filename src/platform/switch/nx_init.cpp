@@ -75,7 +75,7 @@ void EnsureSystemCore()
 
 extern "C" int __system_argc;
 extern "C" char** __system_argv;
-extern "C" char __executable_start[];
+extern "C" void userAppInit(void);
 
 namespace
 {
@@ -102,10 +102,12 @@ void RecordPc(PcBucket* table, int cap, u64 addr) noexcept
     }
 }
 
-void DumpTopPcs(const char* tag, PcBucket* table, int cap, u32 total, u64 base) noexcept
+void DumpTopPcs(const char* tag, PcBucket* table, int cap, u32 total, u64 base, u64 ref) noexcept
 {
     if (total == 0) return;
-    std::fprintf(stderr, "[%s] base=0x%llx total=%u", tag, static_cast<unsigned long long>(base), total);
+    std::fprintf(stderr, "[%s] base=0x%llx ref=0x%llx total=%u", tag,
+                 static_cast<unsigned long long>(base),
+                 static_cast<unsigned long long>(ref), total);
     for (int k = 0; k < 12; ++k)
     {
         int best = -1;
@@ -126,7 +128,11 @@ void SamplerLoop() noexcept
 {
     svcSetThreadCoreMask(CUR_THREAD_HANDLE, 2, 0x4u);
     svcSetThreadPriority(CUR_THREAD_HANDLE, 0x3A);
-    const u64 base = reinterpret_cast<u64>(__executable_start);
+    const u64 ref = reinterpret_cast<u64>(&userAppInit);
+    MemoryInfo mem{};
+    u32 pageinfo = 0;
+    u64 base = ref;
+    if (R_SUCCEEDED(svcQueryMemory(&mem, &pageinfo, ref))) base = mem.addr;
     constexpr int kCap = 2048;
     static PcBucket mainPc[kCap]{};
     static PcBucket fifoPc[kCap]{};
@@ -177,8 +183,8 @@ void SamplerLoop() noexcept
         }
         if (mainTotal >= 2500)
         {
-            DumpTopPcs("pc-main", mainPc, kCap, mainTotal, base);
-            DumpTopPcs("pc-fifo", fifoPc, kCap, fifoTotal, base);
+            DumpTopPcs("pc-main", mainPc, kCap, mainTotal, base, ref);
+            DumpTopPcs("pc-fifo", fifoPc, kCap, fifoTotal, base, ref);
             mainTotal = fifoTotal = 0;
         }
     }
