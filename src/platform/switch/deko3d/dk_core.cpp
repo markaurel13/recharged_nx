@@ -299,8 +299,9 @@ void Core::BeginFrameSlot() {
                 const ProfSpan& sp = slot.profSpans[i];
                 if (sp.kind == ProfKind::SlowDraw) {
                     if (dt > 5'000'000ull && s_slowCooldown == 0) {
-                        std::fprintf(stderr, "[dk-slow-draw] #%u(%ux%u) count=%u fs=%016llx gpu=%.2fms\n",
+                        std::fprintf(stderr, "[dk-slow-draw] #%u(%ux%u) count=%u tex=%ux%u(f=%u,m=%u) fs=%016llx gpu=%.2fms\n",
                                      sp.h, sp.w, sp.samples, sp.draws,
+                                     sp.texW, sp.texH, sp.texFmt, sp.texMips,
                                      static_cast<unsigned long long>(sp.fsHash), dt / 1e6);
                         DumpSlowShaderWgsl(sp.fsHash);
                         printedSlow = true;

@@ -23,8 +23,13 @@ namespace {
 constexpr uint32_t kBlobMagic = 0x43534B44u; // 'DKSC'
 constexpr uint32_t kBlobVersion = 1u;
 
+struct WgslDebugInfo {
+    std::string src;
+    uint32_t gprs = 0;
+    uint32_t scratch = 0;
+};
 std::mutex g_wgslDebugMutex;
-std::unordered_map<uint64_t, std::string> g_wgslByHash;
+std::unordered_map<uint64_t, WgslDebugInfo> g_wgslByHash;
 std::unordered_set<uint64_t> g_dumpedWgsl;
 
 uint64_t Fnv1a64(const void* data, size_t len, uint64_t seed = 14695981039346656037ull) noexcept {
@@ -394,12 +399,6 @@ bool ShaderCompiler::CompileUncached(const std::string& wgsl, const std::string&
 
 bool ShaderCompiler::CompileOrGet(const std::string& wgsl, uint64_t wgslHash, const std::string& entryPoint,
                                   DkStage stage, CompiledStage& outStage) {
-    {
-        std::lock_guard<std::mutex> lock(g_wgslDebugMutex);
-        if (g_wgslByHash.find(wgslHash) == g_wgslByHash.end()) {
-            g_wgslByHash.emplace(wgslHash, wgsl);
-        }
-    }
     const std::string key = MakeCacheKey(wgslHash, entryPoint, stage);
 
     {
@@ -436,6 +435,25 @@ bool ShaderCompiler::CompileOrGet(const std::string& wgsl, uint64_t wgslHash, co
         SaveToDiskCache(key, dksh, refl);
     }
 
+    {
+        uint32_t gprs = 0, scratch = 0;
+        if (dksh.size() >= 24) {
+            uint32_t magic = 0, progOff = 0, numProgs = 0;
+            std::memcpy(&magic, dksh.data(), 4);
+            std::memcpy(&progOff, dksh.data() + 16, 4);
+            std::memcpy(&numProgs, dksh.data() + 20, 4);
+            if (magic == 0x48534B44u && numProgs >= 1 && progOff + 24 <= dksh.size()) {
+                std::memcpy(&gprs, dksh.data() + progOff + 8, 4);
+                std::memcpy(&scratch, dksh.data() + progOff + 20, 4);
+            }
+        }
+        std::lock_guard<std::mutex> lock(g_wgslDebugMutex);
+        auto& info = g_wgslByHash[wgslHash];
+        if (info.src.empty()) info.src = wgsl;
+        info.gprs = gprs;
+        info.scratch = scratch;
+    }
+
     CompiledStage compiled;
     compiled.reflection = std::move(refl);
     compiled.wgslHash = wgslHash;
@@ -451,19 +469,20 @@ bool ShaderCompiler::CompileOrGet(const std::string& wgsl, uint64_t wgslHash, co
 }
 
 void DumpSlowShaderWgsl(uint64_t hash) {
-    std::string src;
+    WgslDebugInfo info;
     {
         std::lock_guard<std::mutex> lock(g_wgslDebugMutex);
         if (!g_dumpedWgsl.insert(hash).second) return;
         auto it = g_wgslByHash.find(hash);
         if (it == g_wgslByHash.end()) return;
-        src = it->second;
+        info = it->second;
     }
-    const size_t fragPos = src.find("@fragment");
-    const size_t start = (fragPos != std::string::npos) ? fragPos : (src.size() > 2500 ? src.size() - 2500 : 0);
-    const size_t n = std::min<size_t>(src.size() - start, 3500);
-    std::fprintf(stderr, "[dk-slow-wgsl] hash=%016llx len=%zu off=%zu:\n%.*s\n",
-                 static_cast<unsigned long long>(hash), src.size(), start, static_cast<int>(n), src.data() + start);
+    const size_t fragPos = info.src.find("@fragment");
+    const size_t start = (fragPos != std::string::npos) ? fragPos : (info.src.size() > 2500 ? info.src.size() - 2500 : 0);
+    const size_t n = std::min<size_t>(info.src.size() - start, 3500);
+    std::fprintf(stderr, "[dk-slow-wgsl] hash=%016llx gprs=%u scratch=%u len=%zu off=%zu:\n%.*s\n",
+                 static_cast<unsigned long long>(hash), info.gprs, info.scratch,
+                 info.src.size(), start, static_cast<int>(n), info.src.data() + start);
 }
 
 }  // namespace mscharged::dk

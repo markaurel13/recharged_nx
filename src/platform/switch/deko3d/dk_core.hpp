@@ -49,6 +49,10 @@ struct ProfSpan {
     uint16_t w = 0;
     uint16_t h = 0;
     uint8_t samples = 1;
+    uint8_t texFmt = 0;
+    uint8_t texMips = 0;
+    uint16_t texW = 0;
+    uint16_t texH = 0;
     uint32_t draws = 0;
     uint64_t fsHash = 0;
 };

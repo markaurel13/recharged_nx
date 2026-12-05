@@ -321,8 +321,20 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
         sd.w = static_cast<uint16_t>(targetW);
         sd.h = static_cast<uint16_t>(drawSeq);
         uint16_t maxAniso = 1;
+        uint16_t texW = 0, texH = 0;
+        uint8_t texFmt = 0, texMips = 0;
         if (curPipe->hasFragment) {
             for (const auto& t : curPipe->fs.reflection.samplers) {
+                if (texW == 0 && t.texGroup < 4 && bindGroups[t.texGroup]) {
+                    const auto* tr = bindGroups[t.texGroup]->Find(t.texBinding);
+                    if (tr && tr->textureView && tr->textureView->texture) {
+                        const auto* tx = tr->textureView->texture;
+                        texW = static_cast<uint16_t>(tx->width);
+                        texH = static_cast<uint16_t>(tx->height);
+                        texFmt = static_cast<uint8_t>(tx->format);
+                        texMips = static_cast<uint8_t>(tx->mipLevelCount);
+                    }
+                }
                 if (!t.isDummySampler && t.sampGroup < 4 && bindGroups[t.sampGroup]) {
                     const auto* sr = bindGroups[t.sampGroup]->Find(t.sampBinding);
                     if (sr && sr->sampler) {
@@ -331,7 +343,11 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
                 }
             }
         }
-        sd.samples = maxAniso;
+        sd.samples = static_cast<uint8_t>(maxAniso);
+        sd.texW = texW;
+        sd.texH = texH;
+        sd.texFmt = texFmt;
+        sd.texMips = texMips;
         sd.draws = count;
         sd.fsHash = curPipe->hasFragment ? curPipe->fs.wgslHash : curPipe->vs.wgslHash;
         dkCmdBufReportCounter(cmdBuf, DkCounter_Timestamp,
