@@ -241,16 +241,32 @@ struct Registry
     struct RecordCacheSlot
     {
         Records::iterator it;
-        std::uintptr_t base = 0;
-        std::uintptr_t end = 0;
-        std::uintptr_t next_key = 0;
+        std::uintptr_t low = 0;
+        std::uintptr_t high = 0;
         bool valid = false;
     };
-    RecordCacheSlot record_cache[4]{};
+    RecordCacheSlot record_cache[16]{};
     unsigned record_cache_cursor = 0;
+    struct ArrayResolveSlot
+    {
+        std::uintptr_t address = 0;
+        GameGraphicsArraySpan span{};
+        std::uint64_t epoch = 0;
+    };
+    ArrayResolveSlot array_resolve_cache[64]{};
+    std::uint64_t array_resolve_epoch = 1;
+    void InvalidateArrayResolveCache() noexcept
+    {
+        if (++array_resolve_epoch == 0)
+        {
+            for (auto& slot : array_resolve_cache) slot.epoch = 0;
+            array_resolve_epoch = 1;
+        }
+    }
     void InvalidateRecordCache() noexcept
     {
         for (auto& slot : record_cache) slot.valid = false;
+        InvalidateArrayResolveCache();
     }
 };
 Registry& State()
@@ -334,30 +350,34 @@ Records::iterator Containing(Registry& state, std::uintptr_t address, std::size_
     if (!count) return records.end();
     for (const auto& slot : state.record_cache)
     {
-        if (slot.valid && address >= slot.base && address < slot.end && count <= slot.end - address
-            && (slot.next_key == 0 || (address < slot.next_key && count <= slot.next_key - address)))
-        {
+        if (slot.valid && address >= slot.low && address < slot.high && count <= slot.high - address)
             return slot.it;
-        }
     }
     auto upper = records.upper_bound(address);
     auto candidate = upper;
+    std::uintptr_t maxSkippedEnd = 0;
     while (candidate != records.begin())
     {
         --candidate;
         // Select by the starting byte first. An extent leaving this actual
         // child must fail; it must never fall back to an outer allocation.
-        if (!Contains(candidate->first, candidate->second.bytes, address, 1)) continue;
+        if (!Contains(candidate->first, candidate->second.bytes, address, 1))
+        {
+            const std::uintptr_t skippedEnd = candidate->first + candidate->second.bytes;
+            if (skippedEnd > maxSkippedEnd) maxSkippedEnd = skippedEnd;
+            continue;
+        }
         if (!Contains(candidate->first, candidate->second.bytes, address, count))
             throw std::invalid_argument("Byte span leaves its actual source allocation");
         if (upper != records.end() && upper->first - address < count)
             throw std::invalid_argument("Byte span crosses a live nested allocation");
-        const auto next = std::next(candidate);
-        auto& slot = state.record_cache[state.record_cache_cursor++ & 3u];
+        const std::uintptr_t candEnd = candidate->first + candidate->second.bytes;
+        const std::uintptr_t low = maxSkippedEnd > candidate->first ? maxSkippedEnd : candidate->first;
+        const std::uintptr_t high = (upper != records.end() && upper->first < candEnd) ? upper->first : candEnd;
+        auto& slot = state.record_cache[state.record_cache_cursor++ & 15u];
         slot.it = candidate;
-        slot.base = candidate->first;
-        slot.end = candidate->first + candidate->second.bytes;
-        slot.next_key = next != records.end() ? next->first : 0;
+        slot.low = low;
+        slot.high = high;
         slot.valid = true;
         return candidate;
     }
@@ -594,6 +614,7 @@ void RetireCompletedByteRange(Allocation& owner, std::uintptr_t address, std::si
 void RetireByteRange(Allocation& owner, std::uintptr_t address, std::size_t bytes,
                      ByteSpans::node_type& split)
 {
+    State().InvalidateArrayResolveCache();
     RetireCompletedByteRange(owner, address, bytes, split);
     for (auto i = owner.pending_writes.begin(); i != owner.pending_writes.end();)
     {
@@ -663,6 +684,7 @@ void RetireMemory(Allocation& parent,MemoryStorageSpans::iterator child) {
     auto last=parent.graphics_storage.lower_bound(address+bytes);
     parent.graphics_storage.erase(first,last);
     parent.memory_storage.erase(child);
+    State().InvalidateArrayResolveCache();
 }
 struct PendingGraphicsStorage
 {
@@ -914,6 +936,7 @@ void ProjectGameNativeHeaders(const void* source, std::size_t sourceBytes,
         auto inserted = owner->second.byte_spans.insert(std::move(reserved[i].completed));
         if (!inserted.inserted) std::terminate(); // Disjoint validated ranges cannot collide.
     }
+    state.InvalidateArrayResolveCache();
 }
 GameByteWriteReservation::GameByteWriteReservation(void* destination, std::size_t logicalBytes,
                                                  std::size_t physicalBytes) : pending_(nullptr)
@@ -1064,6 +1087,7 @@ void GameByteWriteReservation::Complete(GameByteDomain domain)
         throw std::logic_error("Completed byte domain address conflict");
     }
     owner->second.pending_writes.erase(active);
+    state.InvalidateArrayResolveCache();
 }
 GameNativeBackingReservation::GameNativeBackingReservation(const void* source,std::size_t sourceBytes,
                                                          std::size_t nativeBytes) : pending_(nullptr) {
@@ -1506,6 +1530,7 @@ void GameGraphicsStorageReservation::Commit(void* pointer)
     pending.record.key() = address;
     auto inserted = owner->second.graphics_storage.insert(std::move(pending.record));
     if (!inserted.inserted) throw std::logic_error("Graphics suballocation address conflict");
+    state.InvalidateArrayResolveCache();
 }
 GameGraphicsRetirementReservation::GameGraphicsRetirementReservation() : pending_(nullptr)
 {
@@ -1542,6 +1567,7 @@ void RetireGraphicsRange(void* pending_, const void* pointer, std::size_t bytes,
     Preserve(state, owner);
     auto& pending = *static_cast<PendingGraphicsRetirement*>(pending_);
     RetireByteRange(owner->second, address, bytes, pending.split);
+    state.InvalidateArrayResolveCache();
     if (!keepRewound) { spans.erase(first, last); return; }
     // The original pool only moves its top; memory and incarnations remain.
     for (; first != last; ++first) first->second.rewound = true;
@@ -1617,6 +1643,7 @@ void PublishGameGraphicsNativeBytes(const void* base, const void* writtenEnd)
             throw std::invalid_argument("Native stream publication was replaced by another producer");
         old->second = ready; // Original repeated End/continued cursor writes are not forbidden.
     }
+    state.InvalidateArrayResolveCache();
 }
 void RegisterGameGraphicsArray(const void* pointer, std::size_t bytes)
 {
@@ -1647,6 +1674,7 @@ void RegisterGameGraphicsArray(const void* pointer, std::size_t bytes)
         next->second = {bytes, completed.logical_base, completed.logical_bytes,
                         completed.logical_tag, completed.domain};
         graphics->second.array_aliases = true;
+        state.InvalidateArrayResolveCache();
         return;
     }
     bool aliases = graphics->second.array_aliases;
@@ -1660,11 +1688,15 @@ void RegisterGameGraphicsArray(const void* pointer, std::size_t bytes)
     bounds.emplace(address, GraphicsArrayBound{bytes, completed.logical_base, completed.logical_bytes,
                                               completed.logical_tag, completed.domain});
     graphics->second.array_aliases = aliases;
+    state.InvalidateArrayResolveCache();
 }
 GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer)
 {
     const auto address = reinterpret_cast<std::uintptr_t>(pointer);
     auto& state = State(); std::lock_guard lock(state.mutex);
+    auto& cached = state.array_resolve_cache[(address >> 4) & 63u];
+    if (cached.epoch == state.array_resolve_epoch && cached.address == address)
+        return cached.span;
     auto owner = Containing(state, address, 1);
     if (owner == state.records.end()) throw std::invalid_argument("GX array has no real allocation backing");
     auto graphics = ContainingGraphics(owner->second, address, 1);
@@ -1715,7 +1747,11 @@ GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer)
     unsigned char nativeBytes[sizeof(nativeOne)];
     std::memcpy(nativeBytes, &nativeOne, sizeof(nativeBytes));
     const bool little = domain == GameByteDomain::NativePayload && nativeBytes[0] == 1;
-    return {pointer, bytes, little, DescribeGraphics(owner, graphics)};
+    const GameGraphicsArraySpan result{pointer, bytes, little, DescribeGraphics(owner, graphics)};
+    cached.address = address;
+    cached.span = result;
+    cached.epoch = state.array_resolve_epoch;
+    return result;
 }
 MemoryAllocator* FindGameAllocationOwner(const void* pointer)
 {
@@ -1836,6 +1872,7 @@ std::size_t UndoJournal(Registry& state, std::size_t position, bool (*keep)(std:
             allocation.graphics_storage = std::move(undo.facets->graphics_storage);
             allocation.memory_storage = std::move(undo.facets->memory_storage);
             DropStaleNativeBackings(allocation);
+            state.InvalidateArrayResolveCache();
         }
         else if (undo.lossy)
             ++lossy;

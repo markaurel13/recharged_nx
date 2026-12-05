@@ -148,10 +148,21 @@ if(BUILD_TESTING AND TARGET aurora::gx
     # generic shared_ptr release into unexecuted Game event-template providers;
     # their genuine event/source closure is a separate gate. Production source
     # libraries and compiler inventories retain the selected profile's flags.
-    target_compile_options(original_font_loading_tests PRIVATE
-        -O1
-        -ffp-contract=off -fno-strict-aliasing -fsigned-char -Wno-unknown-pragmas
-        -ffunction-sections -fdata-sections)
+    if(NINTENDO_SWITCH)
+        target_compile_options(original_font_loading_tests PRIVATE
+            -O2 -fwrapv -fno-delete-null-pointer-checks
+            -ffp-contract=off -fno-strict-aliasing -fsigned-char -Wno-unknown-pragmas
+            -ffunction-sections -fdata-sections)
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            target_compile_options(original_font_loading_tests PRIVATE
+                -fno-isolate-erroneous-paths-dereference)
+        endif()
+    else()
+        target_compile_options(original_font_loading_tests PRIVATE
+            -O1
+            -ffp-contract=off -fno-strict-aliasing -fsigned-char -Wno-unknown-pragmas
+            -ffunction-sections -fdata-sections)
+    endif()
     # Discard only unexecuted whole game/renderer providers in this CPU test.
     # All original font/FE/resource decisions and genuine static constructors
     # remain linked; no source methods are replaced or made successful.

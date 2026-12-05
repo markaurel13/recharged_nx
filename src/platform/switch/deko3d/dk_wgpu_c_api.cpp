@@ -809,10 +809,12 @@ WGPUBuffer wgpuDeviceCreateBuffer(WGPUDevice device, WGPUBufferDescriptor const*
     const uint32_t allocSz = AlignUp(static_cast<uint32_t>(std::max<uint64_t>(descriptor->size, 256u)),
                                      DK_MEMBLOCK_ALIGNMENT);
     const bool cpuRead = (descriptor->usage & WGPUBufferUsage_MapRead) != 0;
+    const bool cpuWrite = (descriptor->usage & WGPUBufferUsage_MapWrite) != 0;
+    const bool cpuCached = cpuRead || cpuWrite;
     const uint32_t flags =
-        cpuRead ? (DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached)
-                : (DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
-    buf->isCpuCached = cpuRead;
+        cpuCached ? (DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached)
+                  : (DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+    buf->isCpuCached = cpuCached;
     buf->memBlock = dev->core.CreateMemBlock(allocSz, flags, "wgpu_buf");
     if (!buf->memBlock) {
         buf->Release();
@@ -871,7 +873,8 @@ WGPUStatus wgpuBufferReadMappedRange(WGPUBuffer buffer, size_t offset, void* dat
 void wgpuBufferUnmap(WGPUBuffer buffer) {
     if (!buffer) return;
     auto* buf = reinterpret_cast<DkBuffer*>(buffer);
-    if (buf->isCpuCached && buf->memBlock && buf->mappedSize > 0) {
+    if (buf->isCpuCached && buf->memBlock && buf->mappedSize > 0 &&
+        ((buf->usage & WGPUBufferUsage_MapWrite) == 0 || buf->mappedSize <= 2u * 1024u * 1024u)) {
         dkMemBlockFlushCpuCache(buf->memBlock, static_cast<uint32_t>(buf->mappedOffset),
                                 static_cast<uint32_t>(buf->mappedSize));
     }
@@ -898,7 +901,7 @@ WGPUFuture wgpuBufferMapAsync(WGPUBuffer buffer, WGPUMapMode mode, size_t offset
     }
 
     auto completeMap = [buf, mode, offset, size, callbackInfo]() {
-        if (buf->isCpuCached && buf->memBlock) {
+        if (buf->isCpuCached && buf->memBlock && (mode & WGPUMapMode_Read) != 0) {
             // Ensure CPU cache lines for mapped readback range are refreshed after GPU write
             const size_t cleanSz = (size == WGPU_WHOLE_SIZE) ? (buf->size - offset) : size;
             armDCacheFlush(buf->cpuAddr + offset, cleanSz);
@@ -1549,6 +1552,12 @@ void wgpuCommandEncoderCopyBufferToBuffer(WGPUCommandEncoder encoder, WGPUBuffer
     op.kind = RecordedCmdKind::CopyBufToBuf;
     op.srcBuf = reinterpret_cast<DkBuffer*>(source);
     op.srcBuf->AddRef();
+    if (op.srcBuf->isCpuCached && op.srcBuf->memBlock && size > 0 &&
+        (op.srcBuf->mapState == WGPUBufferMapState_Mapped ||
+         ((op.srcBuf->usage & WGPUBufferUsage_MapWrite) != 0 && op.srcBuf->size > 2u * 1024u * 1024u))) {
+        dkMemBlockFlushCpuCache(op.srcBuf->memBlock, static_cast<uint32_t>(sourceOffset),
+                                static_cast<uint32_t>(size));
+    }
     op.dstBuf = reinterpret_cast<DkBuffer*>(destination);
     op.dstBuf->AddRef();
     op.srcOff = sourceOffset;
@@ -1574,6 +1583,22 @@ void wgpuCommandEncoderCopyBufferToTexture(WGPUCommandEncoder encoder, WGPUTexel
     op.dstOrigin = destination->origin;
     op.dstAspect = destination->aspect;
     op.extent = *copySize;
+    if (op.srcBuf->isCpuCached && op.srcBuf->memBlock && op.srcOff < op.srcBuf->size &&
+        (op.srcBuf->mapState == WGPUBufferMapState_Mapped ||
+         ((op.srcBuf->usage & WGPUBufferUsage_MapWrite) != 0 && op.srcBuf->size > 2u * 1024u * 1024u))) {
+        const auto& fi = op.dstTex->formatInfo;
+        const uint32_t blocksX = std::max(1u, (op.extent.width + fi.blockWidth - 1u) / fi.blockWidth);
+        const uint32_t blocksY = std::max(1u, (op.extent.height + fi.blockHeight - 1u) / fi.blockHeight);
+        const uint32_t rowBytes = (op.bytesPerRow != 0) ? op.bytesPerRow : (blocksX * fi.bytesPerBlock);
+        const uint32_t rows = (op.rowsPerImage != 0) ? op.rowsPerImage : blocksY;
+        const uint64_t depth = std::max(1u, op.extent.depthOrArrayLayers);
+        const uint64_t avail = op.srcBuf->size - op.srcOff;
+        const uint64_t bytes = std::min<uint64_t>(avail, static_cast<uint64_t>(rowBytes) * rows * depth);
+        if (bytes > 0) {
+            dkMemBlockFlushCpuCache(op.srcBuf->memBlock, static_cast<uint32_t>(op.srcOff),
+                                    static_cast<uint32_t>(bytes));
+        }
+    }
     reinterpret_cast<DkCommandEncoder*>(encoder)->ops.push_back(std::move(op));
 }
 

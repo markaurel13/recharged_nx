@@ -232,10 +232,22 @@ target_compile_definitions(mscharged_original_game_module_template PRIVATE
     MSCHARGED_DIAGNOSTIC_CREDITS_MOVIE=1 MSCHARGED_DIAGNOSTIC_CREDITS_COPYRIGHTS=1
     MSCHARGED_DIAGNOSTIC_MAIN_INPUT=1
     C_MTXFrustum=Charged_C_MTXFrustum C_MTXOrtho=Charged_C_MTXOrtho)
-target_compile_options(mscharged_original_game_module_template PRIVATE
-    -O1 -ffunction-sections -fdata-sections -fno-strict-aliasing
-    -ffp-contract=off -fsigned-char -Wno-unknown-pragmas
-    "$<$<COMPILE_LANGUAGE:CXX>:-Wno-invalid-offsetof;-fcheck-new>")
+if(NINTENDO_SWITCH)
+    target_compile_options(mscharged_original_game_module_template PRIVATE
+        -O2 -fwrapv -fno-delete-null-pointer-checks
+        -ffunction-sections -fdata-sections -fno-strict-aliasing
+        -ffp-contract=off -fsigned-char -Wno-unknown-pragmas
+        "$<$<COMPILE_LANGUAGE:CXX>:-Wno-invalid-offsetof;-fcheck-new>")
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        target_compile_options(mscharged_original_game_module_template PRIVATE
+            -fno-isolate-erroneous-paths-dereference)
+    endif()
+else()
+    target_compile_options(mscharged_original_game_module_template PRIVATE
+        -O1 -ffunction-sections -fdata-sections -fno-strict-aliasing
+        -ffp-contract=off -fsigned-char -Wno-unknown-pragmas
+        "$<$<COMPILE_LANGUAGE:CXX>:-Wno-invalid-offsetof;-fcheck-new>")
+endif()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(mscharged_original_game_module_template PRIVATE
         "$<$<COMPILE_LANGUAGE:CXX>:-fno-gnu-unique;${MSCHARGED_GCC_NO_SANE_NEW_DELETE};-fno-devirtualize-speculatively>")
@@ -305,10 +317,17 @@ function(mscharged_add_original_game_focus name version)
     target_include_directories(${name} BEFORE PRIVATE "${MSCHARGED_AURORA_PREPARED}/include")
     target_compile_definitions(${name} PRIVATE
         MSCHARGED_GAME_MODULE=1 AURORA_WII_CLOCK=1 dSINGLE=1 __alloca=__builtin_alloca)
-    target_compile_options(${name} PRIVATE
-        -O2 -ffunction-sections -fdata-sections -fno-strict-aliasing -ffp-contract=off
-        -fsigned-char -Wno-unknown-pragmas
-        "$<$<COMPILE_LANGUAGE:CXX>:-Wno-invalid-offsetof;-fcheck-new>")
+    if(NINTENDO_SWITCH)
+        target_compile_options(${name} PRIVATE
+            -O3 -fomit-frame-pointer -ffunction-sections -fdata-sections -fno-strict-aliasing -ffp-contract=off
+            -fsigned-char -Wno-unknown-pragmas
+            "$<$<COMPILE_LANGUAGE:CXX>:-Wno-invalid-offsetof;-fcheck-new>")
+    else()
+        target_compile_options(${name} PRIVATE
+            -O2 -ffunction-sections -fdata-sections -fno-strict-aliasing -ffp-contract=off
+            -fsigned-char -Wno-unknown-pragmas
+            "$<$<COMPILE_LANGUAGE:CXX>:-Wno-invalid-offsetof;-fcheck-new>")
+    endif()
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         target_compile_options(${name} PRIVATE
             "$<$<COMPILE_LANGUAGE:CXX>:-fno-gnu-unique;${MSCHARGED_GCC_NO_SANE_NEW_DELETE};-fno-devirtualize-speculatively>")
@@ -355,8 +374,13 @@ target_include_directories(charged_original_game_host PRIVATE
     "${MSCHARGED_PREPARED}/include" "${MSCHARGED_PREPARED}/libs/RVL_SDK/include")
 target_compile_definitions(charged_original_game_host PRIVATE
     MSCHARGED_NATIVE=1 TARGET_PC=1 AURORA_WII_CLOCK=1)
-target_compile_options(charged_original_game_host PRIVATE
-    -O2 -ffunction-sections -fdata-sections -fno-strict-aliasing -ffp-contract=off)
+if(NINTENDO_SWITCH)
+    target_compile_options(charged_original_game_host PRIVATE
+        -O3 -fomit-frame-pointer -ffunction-sections -fdata-sections -fno-strict-aliasing -ffp-contract=off)
+else()
+    target_compile_options(charged_original_game_host PRIVATE
+        -O2 -ffunction-sections -fdata-sections -fno-strict-aliasing -ffp-contract=off)
+endif()
 target_link_libraries(charged_original_game_host PRIVATE
     charged_system_usage
     charged_app_icon

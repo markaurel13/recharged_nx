@@ -167,9 +167,19 @@ if(BUILD_TESTING AND TARGET aurora::gx
     # O1 is an explicit partial-link fixture policy: O3 Game.cpp generic
     # shared_ptr cleanup retains unqualified event-template providers. Original
     # libraries and the whole-TU object inventory retain profile optimizations.
-    target_compile_options(original_frontend_render_tests PRIVATE
-        -O1 -ffp-contract=off -fno-strict-aliasing -fsigned-char -Wno-unknown-pragmas
-        -ffunction-sections -fdata-sections)
+    if(NINTENDO_SWITCH)
+        target_compile_options(original_frontend_render_tests PRIVATE
+            -O2 -fwrapv -fno-delete-null-pointer-checks -ffp-contract=off -fno-strict-aliasing
+            -fsigned-char -Wno-unknown-pragmas -ffunction-sections -fdata-sections)
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            target_compile_options(original_frontend_render_tests PRIVATE
+                -fno-isolate-erroneous-paths-dereference)
+        endif()
+    else()
+        target_compile_options(original_frontend_render_tests PRIVATE
+            -O1 -ffp-contract=off -fno-strict-aliasing -fsigned-char -Wno-unknown-pragmas
+            -ffunction-sections -fdata-sections)
+    endif()
     target_link_options(original_frontend_render_tests PRIVATE -Wl,--gc-sections)
     target_link_libraries(original_frontend_render_tests PRIVATE
         charged_original_core charged_game_print aurora::dvd aurora::core
