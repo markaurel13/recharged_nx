@@ -129,6 +129,9 @@ struct DkWgpuDevice : RefCounted<DkWgpuDevice> {
     DkFence lastFence{};
     bool hasLastFence = false;
     bool activeFrameOpen = false;
+    uint32_t pendingQueueBarrierType = 0;
+    uint32_t pendingQueueInvFlags = 0;
+    DkBuffer* lastQueueBuf = nullptr;
 
     WGPULoggingCallback loggingCallback = nullptr;
     void* loggingUserdata1 = nullptr;

@@ -2,4 +2,4 @@
 0002-run-imgui-without-sdl-on-the-switch.patch
 0003-give-the-pipeline-threads-their-own-cores.patch
 0004-optimize-fifo-push-pipeline-lookup-and-draw-flags.patch
-0005-fifo-subphase-telemetry.patch
+0005-optimize-fifo-index-gen-and-bp-fastpath.patch

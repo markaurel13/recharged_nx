@@ -56,7 +56,7 @@ DkImageView MakeLayerMipView(DkTexture* tex, uint32_t mip, uint32_t baseLayer) n
 }
 
 void BindStageResources(DkCmdBuf cmdBuf, Core& core, DkStage stage, const StageReflection& refl,
-                        DkBindGroup* const* groups, const std::vector<uint32_t>* dynOffsets,
+                        DkBindGroup* const* groups, const std::vector<uint32_t>* const* dynOffsets,
                         const uint8_t* immData, uint32_t immSize) {
     if (refl.hasImmediates) {
         const uint32_t uploadSz = std::max<uint32_t>(256u, AlignUp(immSize, DK_UNIFORM_BUF_ALIGNMENT));
@@ -71,10 +71,11 @@ void BindStageResources(DkCmdBuf cmdBuf, Core& core, DkStage stage, const StageR
     }
 
     auto resolveDynamicOffset = [&](uint32_t groupIdx, uint32_t binding) -> uint32_t {
-        if (!groups[groupIdx] || !dynOffsets || dynOffsets[groupIdx].empty()) return 0;
+        if (!groups[groupIdx] || !dynOffsets || !dynOffsets[groupIdx] || dynOffsets[groupIdx]->empty()) return 0;
         const auto& db = groups[groupIdx]->dynamicBindings;
-        for (size_t i = 0; i < db.size() && i < dynOffsets[groupIdx].size(); ++i) {
-            if (db[i] == binding) return dynOffsets[groupIdx][i];
+        const size_t n = std::min(db.size(), dynOffsets[groupIdx]->size());
+        for (size_t i = 0; i < n; ++i) {
+            if (db[i] == binding) return (*dynOffsets[groupIdx])[i];
         }
         return 0;
     };
@@ -228,7 +229,7 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
     // State tracking
     DkRenderPipeline* curPipe = nullptr;
     DkBindGroup* bindGroups[4]{};
-    std::vector<uint32_t> dynOffsets[4];
+    const std::vector<uint32_t>* dynOffsets[4]{};
     DkBuffer* vtxBufs[DK_MAX_VERTEX_BUFFERS]{};
     uint64_t vtxOffs[DK_MAX_VERTEX_BUFFERS]{};
     uint64_t vtxSizes[DK_MAX_VERTEX_BUFFERS]{};
@@ -315,7 +316,7 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
             ++g_dkCpuProf.setBg;
             if (cmd.groupIndex < 4) {
                 bindGroups[cmd.groupIndex] = cmd.bindGroup;
-                dynOffsets[cmd.groupIndex] = cmd.dynamicOffsets;
+                dynOffsets[cmd.groupIndex] = &cmd.dynamicOffsets;
                 bindingsDirty = true;
             }
             break;
@@ -550,22 +551,37 @@ void ExecuteOp(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedOp& op, uint64_
         default: track = false; break;
         }
         if (track) {
+            if (op.kind == RecordedCmdKind::RenderPass || op.kind == RecordedCmdKind::ComputePass) {
+                bs.Flush(cmdBuf);
+            } else if (op.kind == RecordedCmdKind::CopyTexToBuf) {
+                bs.Require(DkBarrier_Full, DkInvalidateFlags_Image);
+                bs.Flush(cmdBuf);
+            } else if (op.kind == RecordedCmdKind::CopyTexToTex) {
+                bs.Require(DkBarrier_Fragments, DkInvalidateFlags_Image);
+                bs.Flush(cmdBuf);
+            }
             profIdx = static_cast<int32_t>(slot.profSpanCount++);
             slot.profSpans[profIdx] = sp;
             dkCmdBufReportCounter(cmdBuf, DkCounter_Timestamp,
                                   slot.profGpu + static_cast<uint64_t>(profIdx) * 32u);
+        } else {
+            if (op.kind == RecordedCmdKind::RenderPass || op.kind == RecordedCmdKind::ComputePass) {
+                bs.Flush(cmdBuf);
+            }
+        }
+    } else {
+        if (op.kind == RecordedCmdKind::RenderPass || op.kind == RecordedCmdKind::ComputePass) {
+            bs.Flush(cmdBuf);
         }
     }
     const uint64_t opT0 = DkNowNs();
     switch (op.kind) {
     case RecordedCmdKind::RenderPass:
-        bs.Flush(cmdBuf);
         ExecuteRenderPass(dev, cmdBuf, op.renderPass, lastDescEpoch, lastCodeEpoch);
         bs.Require(DkBarrier_Fragments, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
         g_dkCpuProf.execPassNs += (DkNowNs() - opT0);
         break;
     case RecordedCmdKind::ComputePass:
-        bs.Flush(cmdBuf);
         ExecuteComputePass(dev, cmdBuf, op.computeCmds, lastDescEpoch, lastCodeEpoch);
         bs.Require(DkBarrier_Full, DkInvalidateFlags_L2Cache | DkInvalidateFlags_Image);
         g_dkCpuProf.execPassNs += (DkNowNs() - opT0);
@@ -752,6 +768,12 @@ void SubmitCommandBuffers(DkWgpuDevice* dev, size_t count, WGPUCommandBuffer con
     uint64_t lastDescEpoch = 0;
     uint64_t lastCodeEpoch = 0;
     BarrierState bs{};
+    if (dev->pendingQueueBarrierType != 0) {
+        bs.Require(static_cast<DkBarrier>(dev->pendingQueueBarrierType), dev->pendingQueueInvFlags);
+        dev->pendingQueueBarrierType = 0;
+        dev->pendingQueueInvFlags = 0;
+        dev->lastQueueBuf = nullptr;
+    }
 
     for (size_t i = 0; i < count; ++i) {
         auto* cb = reinterpret_cast<DkCommandBuffer*>(buffers[i]);
@@ -804,8 +826,16 @@ void QueueWriteBuffer(DkWgpuDevice* dev, DkBuffer* buf, uint64_t offset, const v
     std::memcpy(slice.cpuAddr, data, size);
 
     FrameSlot& slot = dev->core.ActiveSlot();
+    if (dev->lastQueueBuf == buf && dev->pendingQueueBarrierType != 0) {
+        dkCmdBufBarrier(slot.cmdBuf, static_cast<DkBarrier>(dev->pendingQueueBarrierType),
+                        dev->pendingQueueInvFlags);
+        dev->pendingQueueBarrierType = 0;
+        dev->pendingQueueInvFlags = 0;
+    }
     dkCmdBufCopyBuffer(slot.cmdBuf, slice.gpuAddr, buf->gpuAddr + offset, sz);
-    dkCmdBufBarrier(slot.cmdBuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
+    dev->pendingQueueBarrierType = static_cast<uint32_t>(DkBarrier_Full);
+    dev->pendingQueueInvFlags |= DkInvalidateFlags_L2Cache;
+    dev->lastQueueBuf = buf;
 }
 
 void QueueWriteTexture(DkWgpuDevice* dev, const WGPUTexelCopyTextureInfo* dst, const void* data, size_t dataSize,
@@ -841,7 +871,8 @@ void QueueWriteTexture(DkWgpuDevice* dev, const WGPUTexelCopyTextureInfo* dst, c
     dkCmdBufCopyBufferToImage(slot.cmdBuf, &src, &dstView, &dstRect, 0);
     uint32_t inv = DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache;
     if (fi.isDepth) inv |= DkInvalidateFlags_Zcull;
-    dkCmdBufBarrier(slot.cmdBuf, DkBarrier_Full, inv);
+    dev->pendingQueueBarrierType = static_cast<uint32_t>(DkBarrier_Full);
+    dev->pendingQueueInvFlags |= inv;
 }
 
 }  // namespace mscharged::dk
