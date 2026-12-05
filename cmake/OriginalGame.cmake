@@ -232,10 +232,26 @@ target_compile_definitions(mscharged_original_game_module_template PRIVATE
     MSCHARGED_DIAGNOSTIC_CREDITS_MOVIE=1 MSCHARGED_DIAGNOSTIC_CREDITS_COPYRIGHTS=1
     MSCHARGED_DIAGNOSTIC_MAIN_INPUT=1
     C_MTXFrustum=Charged_C_MTXFrustum C_MTXOrtho=Charged_C_MTXOrtho)
-target_compile_options(mscharged_original_game_module_template PRIVATE
-    -O1 -ffunction-sections -fdata-sections -fno-strict-aliasing
-    -ffp-contract=off -fsigned-char -Wno-unknown-pragmas
-    "$<$<COMPILE_LANGUAGE:CXX>:-Wno-invalid-offsetof;-fcheck-new>")
+if(NINTENDO_SWITCH)
+    target_compile_options(mscharged_original_game_module_template PRIVATE
+        -O2 -fwrapv -fno-delete-null-pointer-checks
+        -ffunction-sections -fdata-sections -fno-strict-aliasing
+        -ffp-contract=off -fsigned-char -Wno-unknown-pragmas
+        "$<$<COMPILE_LANGUAGE:CXX>:-Wno-invalid-offsetof;-fcheck-new>")
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        target_compile_options(mscharged_original_game_module_template PRIVATE
+            -fno-isolate-erroneous-paths-dereference)
+    endif()
+    set_property(SOURCE
+        "${MSCHARGED_PREPARED}/src/Game/AI/shdStateMachine.cpp"
+        "${MSCHARGED_PREPARED}/src/Game/FE/Overlay/OverlayHandlerChallengePreview.cpp"
+        APPEND PROPERTY COMPILE_OPTIONS -O1)
+else()
+    target_compile_options(mscharged_original_game_module_template PRIVATE
+        -O1 -ffunction-sections -fdata-sections -fno-strict-aliasing
+        -ffp-contract=off -fsigned-char -Wno-unknown-pragmas
+        "$<$<COMPILE_LANGUAGE:CXX>:-Wno-invalid-offsetof;-fcheck-new>")
+endif()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(mscharged_original_game_module_template PRIVATE
         "$<$<COMPILE_LANGUAGE:CXX>:-fno-gnu-unique;${MSCHARGED_GCC_NO_SANE_NEW_DELETE};-fno-devirtualize-speculatively>")
