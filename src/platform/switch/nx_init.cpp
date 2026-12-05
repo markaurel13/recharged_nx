@@ -85,6 +85,7 @@ Handle g_created_handles[32]{};
 int g_created_count = 0;
 std::atomic<bool> g_sampler_started{false};
 std::atomic<bool> g_sampler_stop{false};
+std::atomic<bool> g_in_match{false};
 std::thread g_sampler_thread;
 
 struct PcBucket {
@@ -105,11 +106,11 @@ void RecordPc(PcBucket* table, int cap, u64 addr) noexcept
 void DumpTopPcs(const char* tag, PcBucket* table, int cap, u32 total, u64 base, u64 ref) noexcept
 {
     if (total == 0) return;
-    char buf[1024];
+    char buf[1536];
     int n = std::snprintf(buf, sizeof(buf), "[%s] base=0x%llx ref=0x%llx total=%u", tag,
                           static_cast<unsigned long long>(base),
                           static_cast<unsigned long long>(ref), total);
-    for (int k = 0; k < 12 && n > 0 && n < static_cast<int>(sizeof(buf)) - 32; ++k)
+    for (int k = 0; k < 20 && n > 0 && n < static_cast<int>(sizeof(buf)) - 32; ++k)
     {
         int best = -1;
         for (int i = 0; i < cap && table[i].addr != 0; ++i)
@@ -174,10 +175,13 @@ void SamplerLoop() noexcept
     static PcBucket fifoPc[kCap]{}, fifoAct[kCap]{}, fifoLr[kCap]{};
     u32 mainTotal = 0, mainActTotal = 0, mainLrTotal = 0;
     u32 fifoTotal = 0, fifoActTotal = 0, fifoLrTotal = 0;
+    u32 windowsDumped = 0;
     Handle fifoHandle = INVALID_HANDLE;
-    while (!g_sampler_stop.load(std::memory_order_acquire))
+    while (!g_sampler_stop.load(std::memory_order_acquire) && windowsDumped < 2)
     {
         svcSleepThread(2000000LL);
+        if (!g_in_match.load(std::memory_order_acquire))
+            continue;
         if (g_main_thread != INVALID_HANDLE)
         {
             if (R_SUCCEEDED(svcSetThreadActivity(g_main_thread, ThreadActivity_Paused)))
@@ -214,14 +218,15 @@ void SamplerLoop() noexcept
         }
         if (mainTotal >= 2500)
         {
-            DumpTopPcs("pc-main", mainPc, kCap, mainTotal, base, ref);
             DumpTopPcs("pc-main-act", mainAct, kCap, mainActTotal, base, ref);
             DumpTopPcs("pc-main-lr", mainLr, kCap, mainLrTotal, base, ref);
-            DumpTopPcs("pc-fifo", fifoPc, kCap, fifoTotal, base, ref);
             DumpTopPcs("pc-fifo-act", fifoAct, kCap, fifoActTotal, base, ref);
             DumpTopPcs("pc-fifo-lr", fifoLr, kCap, fifoLrTotal, base, ref);
+            std::memset(mainPc, 0, sizeof(mainPc));
+            std::memset(fifoPc, 0, sizeof(fifoPc));
             mainTotal = mainActTotal = mainLrTotal = 0;
             fifoTotal = fifoActTotal = fifoLrTotal = 0;
+            ++windowsDumped;
         }
     }
 }
@@ -353,8 +358,7 @@ extern "C" void userAppInit(void)
 extern "C" void charged_switch_end_startup_boost(void)
 {
     SetCpuBoost(false);
-    const char* sampleEnv = std::getenv("RECHARGED_SWITCH_PC_SAMPLE");
-    if (sampleEnv && *sampleEnv == '1' && !g_sampler_started.exchange(true, std::memory_order_acq_rel))
+    if (!g_sampler_started.exchange(true, std::memory_order_acq_rel))
     {
         g_sampler_thread = std::thread(SamplerLoop);
     }
@@ -367,6 +371,16 @@ extern "C" void charged_switch_follow_loading(unsigned task_state)
     constexpr unsigned kLoading =
         TASK_BOOT | TASK_CLEAN_BOOT | TASK_BOOT_TO_FE | TASK_FE_TO_GAME | TASK_GAME_TO_FE | TASK_BOOT_TO_GAME;
     SetCpuBoost((task_state & kLoading) != 0);
+    static bool s_saw_to_game = false;
+    if ((task_state & (TASK_FE_TO_GAME | TASK_BOOT_TO_GAME)) != 0)
+        s_saw_to_game = true;
+    else if ((task_state & TASK_GAME_TO_FE) != 0)
+    {
+        s_saw_to_game = false;
+        g_in_match.store(false, std::memory_order_release);
+    }
+    else if ((task_state & kLoading) == 0 && s_saw_to_game)
+        g_in_match.store(true, std::memory_order_release);
 }
 
 extern "C" void userAppExit(void)
