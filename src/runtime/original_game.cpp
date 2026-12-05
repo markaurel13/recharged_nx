@@ -3976,7 +3976,7 @@ int mscharged::RunOriginalGame(int argc, char** argv,
         auto* takeStadium=reinterpret_cast<int(*)()>(
             mscharged::platform::FindNativeModuleSymbol(module,"charged_take_stadium"));
         // The frame log also times the GX pipeline's phases (off otherwise).
-        aurora_set_gx_phase_timing(frameTiming!=nullptr);
+        aurora_set_gx_phase_timing(true);
         if(frameTiming)
             frameTiming->SetContext(std::string("Session: version ")+mscharged::build::version+" ("
                 +mscharged::build::channel+")\nSettings: "+(shown.fullscreen?"fullscreen":"windowed")+" "
@@ -5254,9 +5254,33 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                 // caught up, instead of growing it to the full-drain limit below.
                 aurora::gx::fifo::rebase_if_caught_up();
                 if(frameTiming)frameTiming->BeginFrame();
+                const auto gx_t0=std::chrono::steady_clock::now();
                 frame(delta); observeOptions(); observeBoot(); observePresence(); observeCompetitive(); observeRanked(); observeNetplay(); observeOnlineMatch(); observeReplays(); AuroraGXEndDrawReceipt(); ++frames;
+                const auto gx_game_us=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-gx_t0).count());
                 mscharged::platform::FrameFinished(); // the freeze watch (#121)
-                if(frameTiming){ if(takeStadium)frameTiming->SetArena(takeStadium()); frameTiming->EndFrame(ReadFrameTimingCounters()); }
+                const auto gx_now=ReadFrameTimingCounters();
+                if(frameTiming){ if(takeStadium)frameTiming->SetArena(takeStadium()); frameTiming->EndFrame(gx_now); }
+                {
+                    static mscharged::runtime::FrameTimingCounters s_prev{};
+                    static bool s_hasPrev=false;
+                    static std::uint64_t s_gameUs=0;
+                    static std::uint32_t s_cnt=0;
+                    if(!s_hasPrev){ s_prev=gx_now; s_hasPrev=true; }
+                    else {
+                        s_gameUs+=gx_game_us;
+                        if(++s_cnt>=60){
+                            const double d=double(s_cnt);
+                            const auto ph=[&](unsigned p){ return double(gx_now.phases[p]-s_prev.phases[p])/1e6/d; };
+                            using namespace mscharged::runtime;
+                            std::fprintf(stderr,"[gx-perf] game=%.2f send=%.2f upd=%.2f priorW=%.2f parseW=%.2f doneW=%.2f retW=%.2f fifoCpu=%.2f renCpu=%.2f sub=%.2f gpuW=%.2f aud=%.2f draws=%u texKB=%u\n",
+                                double(s_gameUs)/1000.0/d, ph(kPhaseSend), ph(kPhaseUpdate), ph(kPhasePriorWait), ph(kPhaseParseWait),
+                                ph(kPhaseDoneWait), ph(kPhaseRetraceWait), ph(kPhaseFifoParseCpu), ph(kPhaseRenderCpu),
+                                ph(kPhaseSubmit), ph(kPhaseGpuWait), ph(kPhaseAudio),
+                                gx_now.draws, gx_now.texture_upload_bytes/1024u);
+                            s_prev=gx_now; s_gameUs=0; s_cnt=0;
+                        }
+                    }
+                }
                 // Nothing else drains once no host observation is due: without
                 // this the buffer grows every frame until Aurora aborts on its
                 // 4 GiB size limit. Draining waits only for the queued backlog.
