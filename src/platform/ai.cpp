@@ -19,9 +19,11 @@
 
 #if defined(__SWITCH__)
 #include <malloc.h>
+extern "C" {
 #include <switch/arm/cache.h>
 #include <switch/kernel/svc.h>
 #include <switch/services/audout.h>
+}
 #endif
 
 namespace {
