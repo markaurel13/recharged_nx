@@ -2,12 +2,34 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 
 namespace mscharged::dk {
 
 namespace {
+
+struct DkCpuProf {
+    uint64_t execPassNs = 0;
+    uint64_t execCopyNs = 0;
+    uint64_t finishNs = 0;
+    uint64_t submitNs = 0;
+    uint32_t qWriteBufs = 0;
+    uint32_t qWriteTexs = 0;
+    uint32_t setPipe = 0;
+    uint32_t setBg = 0;
+    uint32_t bindRes = 0;
+    uint32_t draws = 0;
+    uint32_t submits = 0;
+};
+DkCpuProf g_dkCpuProf{};
+
+inline uint64_t DkNowNs() noexcept {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+}
 
 uint32_t PackClearColorUint(const WGPUColor& c) noexcept {
     const auto cl = [](double v) -> uint32_t {
@@ -267,6 +289,7 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
             idxDirty = false;
         }
         if (bindingsDirty) {
+            ++g_dkCpuProf.bindRes;
             BindStageResources(cmdBuf, core, DkStage_Vertex, curPipe->vs.reflection, bindGroups, dynOffsets, immData,
                                immSize);
             if (curPipe->hasFragment) {
@@ -281,6 +304,7 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
     for (const auto& cmd : pass.cmds) {
         switch (cmd.kind) {
         case RecordedPassCmd::Kind::SetPipeline:
+            ++g_dkCpuProf.setPipe;
             if (curPipe != cmd.renderPipeline) {
                 curPipe = cmd.renderPipeline;
                 pipelineDirty = true;
@@ -288,6 +312,7 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
             }
             break;
         case RecordedPassCmd::Kind::SetBindGroup:
+            ++g_dkCpuProf.setBg;
             if (cmd.groupIndex < 4) {
                 bindGroups[cmd.groupIndex] = cmd.bindGroup;
                 dynOffsets[cmd.groupIndex] = cmd.dynamicOffsets;
@@ -338,11 +363,13 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
             break;
         }
         case RecordedPassCmd::Kind::Draw:
+            ++g_dkCpuProf.draws;
             if (flushDrawState()) {
                 dkCmdBufDraw(cmdBuf, curPipe->primitive, cmd.u[0], cmd.u[1], cmd.u[2], cmd.u[3]);
             }
             break;
         case RecordedPassCmd::Kind::DrawIndexed:
+            ++g_dkCpuProf.draws;
             if (flushDrawState() && idxBuf && !idxBuf->destroyed) {
                 dkCmdBufDrawIndexed(cmdBuf, curPipe->primitive, cmd.u[0], cmd.u[1], cmd.u[2], cmd.i0, cmd.u[3]);
             }
@@ -529,16 +556,19 @@ void ExecuteOp(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedOp& op, uint64_
                                   slot.profGpu + static_cast<uint64_t>(profIdx) * 32u);
         }
     }
+    const uint64_t opT0 = DkNowNs();
     switch (op.kind) {
     case RecordedCmdKind::RenderPass:
         bs.Flush(cmdBuf);
         ExecuteRenderPass(dev, cmdBuf, op.renderPass, lastDescEpoch, lastCodeEpoch);
         bs.Require(DkBarrier_Fragments, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
+        g_dkCpuProf.execPassNs += (DkNowNs() - opT0);
         break;
     case RecordedCmdKind::ComputePass:
         bs.Flush(cmdBuf);
         ExecuteComputePass(dev, cmdBuf, op.computeCmds, lastDescEpoch, lastCodeEpoch);
         bs.Require(DkBarrier_Full, DkInvalidateFlags_L2Cache | DkInvalidateFlags_Image);
+        g_dkCpuProf.execPassNs += (DkNowNs() - opT0);
         break;
     case RecordedCmdKind::CopyBufToBuf:
         if (op.srcBuf && op.dstBuf && !op.srcBuf->destroyed && !op.dstBuf->destroyed && op.byteSize > 0) {
@@ -643,6 +673,9 @@ void ExecuteOp(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedOp& op, uint64_
         }
         break;
     }
+    if (op.kind != RecordedCmdKind::RenderPass && op.kind != RecordedCmdKind::ComputePass) {
+        g_dkCpuProf.execCopyNs += (DkNowNs() - opT0);
+    }
     if (profIdx >= 0) {
         dkCmdBufReportCounter(cmdBuf, DkCounter_Timestamp,
                               slot.profGpu + static_cast<uint64_t>(profIdx) * 32u + 16u);
@@ -729,12 +762,28 @@ void SubmitCommandBuffers(DkWgpuDevice* dev, size_t count, WGPUCommandBuffer con
     }
     bs.Flush(slot.cmdBuf);
 
+    const uint64_t finT0 = DkNowNs();
     dkCmdBufSignalFence(slot.cmdBuf, &slot.fence, true);
     const DkCmdList list = dkCmdBufFinishList(slot.cmdBuf);
+    const uint64_t finT1 = DkNowNs();
+    g_dkCpuProf.finishNs += (finT1 - finT0);
     {
         std::lock_guard<std::mutex> qlock(dev->core.QueueMutex());
         dkQueueSubmitCommands(dev->core.Queue(), list);
         dkQueueFlush(dev->core.Queue());
+    }
+    g_dkCpuProf.submitNs += (DkNowNs() - finT1);
+    if (++g_dkCpuProf.submits >= 120) {
+        const double inv = 1.0 / (static_cast<double>(g_dkCpuProf.submits) * 1e6);
+        const double invS = 1.0 / static_cast<double>(g_dkCpuProf.submits);
+        std::fprintf(
+            stderr,
+            "[dk-cpu] pass=%.2fms copy=%.2f fin=%.2f sub=%.2f | qBuf=%.1f qTex=%.1f setPipe=%.0f setBg=%.0f bindRes=%.0f draws=%.0f\n",
+            g_dkCpuProf.execPassNs * inv, g_dkCpuProf.execCopyNs * inv, g_dkCpuProf.finishNs * inv,
+            g_dkCpuProf.submitNs * inv, g_dkCpuProf.qWriteBufs * invS, g_dkCpuProf.qWriteTexs * invS,
+            g_dkCpuProf.setPipe * invS, g_dkCpuProf.setBg * invS, g_dkCpuProf.bindRes * invS,
+            g_dkCpuProf.draws * invS);
+        g_dkCpuProf = {};
     }
     ++dev->submitSerial;
     dev->lastFence = slot.fence;
@@ -746,6 +795,7 @@ void SubmitCommandBuffers(DkWgpuDevice* dev, size_t count, WGPUCommandBuffer con
 void QueueWriteBuffer(DkWgpuDevice* dev, DkBuffer* buf, uint64_t offset, const void* data, size_t size) {
     if (!dev || !buf || buf->destroyed || !data || size == 0) return;
     std::lock_guard<std::mutex> lock(dev->submitMutex);
+    ++g_dkCpuProf.qWriteBufs;
     dev->EnsureFrameOpen();
 
     const uint32_t sz = static_cast<uint32_t>(size);
@@ -765,6 +815,7 @@ void QueueWriteTexture(DkWgpuDevice* dev, const WGPUTexelCopyTextureInfo* dst, c
     if (tex->destroyed) return;
 
     std::lock_guard<std::mutex> lock(dev->submitMutex);
+    ++g_dkCpuProf.qWriteTexs;
     dev->EnsureFrameOpen();
 
     const auto& fi = tex->formatInfo;

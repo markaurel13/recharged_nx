@@ -277,6 +277,16 @@ void Core::BeginFrameSlot() {
                 uint32_t msaaMax = 1;
                 uint32_t maxW = 0;
                 uint32_t maxH = 0;
+                struct Bucket {
+                    uint16_t w = 0;
+                    uint16_t h = 0;
+                    uint8_t samples = 1;
+                    uint8_t isMain = 0;
+                    uint32_t count = 0;
+                    uint64_t draws = 0;
+                    uint64_t ns = 0;
+                } buckets[8]{};
+                uint32_t bucketCount = 0;
             } s_gpuProf;
             for (uint32_t i = 0; i < slot.profSpanCount; ++i) {
                 const uint64_t t0 = slot.profCpu[i * 4u + 1u];
@@ -290,10 +300,29 @@ void Core::BeginFrameSlot() {
                     if (sp.samples > s_gpuProf.msaaMax) s_gpuProf.msaaMax = sp.samples;
                     if (sp.w > s_gpuProf.maxW) s_gpuProf.maxW = sp.w;
                     if (sp.h > s_gpuProf.maxH) s_gpuProf.maxH = sp.h;
+                    const uint8_t isMain = (sp.kind == ProfKind::PassMain) ? 1u : 0u;
+                    uint32_t bi = 0;
+                    for (; bi < s_gpuProf.bucketCount; ++bi) {
+                        const auto& b = s_gpuProf.buckets[bi];
+                        if (b.w == sp.w && b.h == sp.h && b.samples == sp.samples && b.isMain == isMain) break;
+                    }
+                    if (bi == s_gpuProf.bucketCount && s_gpuProf.bucketCount < 8u) {
+                        auto& nb = s_gpuProf.buckets[s_gpuProf.bucketCount++];
+                        nb.w = sp.w;
+                        nb.h = sp.h;
+                        nb.samples = sp.samples;
+                        nb.isMain = isMain;
+                    }
+                    if (bi < s_gpuProf.bucketCount) {
+                        s_gpuProf.buckets[bi].count++;
+                        s_gpuProf.buckets[bi].draws += sp.draws;
+                        s_gpuProf.buckets[bi].ns += dt;
+                    }
                 }
             }
             if (++s_gpuProf.frames >= 120) {
                 const double inv = 1.0 / (static_cast<double>(s_gpuProf.frames) * 1e6);
+                const double invF = 1.0 / static_cast<double>(s_gpuProf.frames);
                 uint64_t totalNs = 0;
                 for (uint64_t v : s_gpuProf.ns) totalNs += v;
                 std::fprintf(
@@ -309,6 +338,16 @@ void Core::BeginFrameSlot() {
                     static_cast<double>(s_gpuProf.passes) / s_gpuProf.frames,
                     static_cast<double>(s_gpuProf.draws) / s_gpuProf.frames,
                     s_gpuProf.msaaMax, s_gpuProf.maxW, s_gpuProf.maxH);
+                char passBuf[512];
+                int pos = std::snprintf(passBuf, sizeof(passBuf), "[dk-passes]");
+                for (uint32_t bi = 0; bi < s_gpuProf.bucketCount && pos > 0 && pos < static_cast<int>(sizeof(passBuf)) - 64; ++bi) {
+                    const auto& b = s_gpuProf.buckets[bi];
+                    pos += std::snprintf(passBuf + pos, sizeof(passBuf) - static_cast<size_t>(pos),
+                                         " %s(%ux%ux%u)=%.2fms/%.1fx/%.0fd",
+                                         b.isMain ? "M" : "O", b.w, b.h, b.samples,
+                                         b.ns * inv, b.count * invF, b.draws * invF);
+                }
+                std::fprintf(stderr, "%s\n", passBuf);
                 s_gpuProf = {};
             }
         }
