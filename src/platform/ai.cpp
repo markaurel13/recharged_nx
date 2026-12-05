@@ -592,13 +592,13 @@ bool ServiceNativeAI() {
     {
         static std::uint64_t s_lastSub = 0, s_lastShort = 0, s_lastSkip = 0, s_lastHeld = 0, s_lastCoal = 0;
         static std::uint64_t s_calls = 0;
-        if (++s_calls % 120 == 0) {
+        if (++s_calls % 240 == 0) {
+            const int qBytes = stream ? SDL_GetAudioStreamAvailable(stream) : -1;
             std::lock_guard lock(state.mutex);
             if (state.running) {
-                const int qBytes = stream ? SDL_GetAudioStreamAvailable(stream) : -1;
                 std::fprintf(stderr,
-                    "[ai-perf] rate=%uHz dmaLen=%u sub=+%llu short=+%llu skip=+%llu held=+%llu coal=+%llu maxGap=%.1fms avail=%dB\n",
-                    Frequency(state.rate), state.active_length,
+                    "[ai-perf] rate=%uHz dmaLen=%u started=%d sub=+%llu short=+%llu skip=+%llu held=+%llu coal=+%llu maxGap=%.1fms avail=%dB\n",
+                    Frequency(state.rate), state.active_length, state.output_started ? 1 : 0,
                     static_cast<unsigned long long>(state.submitted - s_lastSub),
                     static_cast<unsigned long long>(state.delivery.sdl_short_pulls - s_lastShort),
                     static_cast<unsigned long long>(state.delivery.skipped_cells - s_lastSkip),
