@@ -1,5 +1,5 @@
 diff --git a/lib/gfx/pipeline_cache.cpp b/lib/gfx/pipeline_cache.cpp
-index 89360a6..97b55ed 100644
+index 89360a6..93e20a3 100644
 --- a/lib/gfx/pipeline_cache.cpp
 +++ b/lib/gfx/pipeline_cache.cpp
 @@ -125,10 +125,11 @@ static uint64_t g_activePipelineCompilations = 0;
@@ -15,28 +15,77 @@ index 89360a6..97b55ed 100644
  // Reports run under this lock (never g_pipelineMutex), so clearing the callback
  // waits for a running report.
  static std::mutex g_demandMissCallbackMutex;
-@@ -671,6 +672,20 @@ static PipelineRef find_pipeline_impl(PipelineRef runtimeKey, NewPipelineCallbac
+@@ -620,8 +621,8 @@ static void notify_pipeline_ready(bool queued, uint32_t pipelineCount) {
+ 
+ // Returns true for a configuration this computer had neither prepared nor recorded.
+ template <typename Config>
+-static bool remember_pipeline_config(ShaderType type, const Config& config, uint32_t firstFrameUsed, bool persist) {
+-  const auto cacheKey = xxh3_hash(config, static_cast<HashType>(type));
++static bool remember_pipeline_config_with_key(ShaderType type, HashType cacheKey, const Config& config,
++                                              uint32_t firstFrameUsed, bool persist) {
+   bool learned = false;
+   bool changed = false;
+   {
+@@ -641,6 +642,12 @@ static bool remember_pipeline_config(ShaderType type, const Config& config, uint
+   return learned;
+ }
+ 
++template <typename Config>
++static bool remember_pipeline_config(ShaderType type, const Config& config, uint32_t firstFrameUsed, bool persist) {
++  const auto cacheKey = xxh3_hash(config, static_cast<HashType>(type));
++  return remember_pipeline_config_with_key(type, cacheKey, config, firstFrameUsed, persist);
++}
++
+ static PipelineCacheWrite make_scope_write(const PipelineScope& scope, HashType hash,
+                                            const KnownPipeline& pipeline) {
+   return {.type = pipeline.type, .hash = hash,
+@@ -662,6 +669,34 @@ static void observe_pipeline_config(ShaderType type, HashType hash) {
+   if (write && g_scopePersistenceAvailable) enqueue_pipeline_cache_write(std::move(*write));
+ }
+ 
++struct ReadyPipelineCache {
++  uint64_t epoch = 0;
++  std::array<PipelineRef, 1024> keys{};
++  std::array<uint8_t, 1024> valid{};
++};
++thread_local ReadyPipelineCache g_readyPipelineCache;
++
++static bool ready_pipeline_cache_hit(PipelineRef runtimeKey) noexcept {
++  if (g_pipelineTraceEnabled.load(std::memory_order_relaxed)) {
++    return false;
++  }
++  const uint64_t epoch = g_readyCacheEpoch.load(std::memory_order_acquire);
++  const size_t slot = static_cast<size_t>(runtimeKey) & 1023u;
++  return g_readyPipelineCache.epoch == epoch && g_readyPipelineCache.valid[slot] &&
++         g_readyPipelineCache.keys[slot] == runtimeKey;
++}
++
++static void ready_pipeline_cache_store(PipelineRef runtimeKey) noexcept {
++  const uint64_t epoch = g_readyCacheEpoch.load(std::memory_order_acquire);
++  if (g_readyPipelineCache.epoch != epoch) {
++    g_readyPipelineCache.valid.fill(0);
++    g_readyPipelineCache.epoch = epoch;
++  }
++  const size_t slot = static_cast<size_t>(runtimeKey) & 1023u;
++  g_readyPipelineCache.keys[slot] = runtimeKey;
++  g_readyPipelineCache.valid[slot] = 1;
++}
++
+ static PipelineRef find_pipeline_impl(PipelineRef runtimeKey, NewPipelineCallback&& cb,
+                                       const PipelineTraceIdentity& identity,
+                                       PipelinePriority priority = PipelinePriority::Normal,
+@@ -671,6 +706,10 @@ static PipelineRef find_pipeline_impl(PipelineRef runtimeKey, NewPipelineCallbac
  
    const bool blocking = priority == PipelinePriority::Blocking;
    const bool drawn = blocking || priority == PipelinePriority::Demand;
-+  struct ReadyPipelineCache {
-+    uint64_t epoch = 0;
-+    std::array<PipelineRef, 1024> keys{};
-+    std::array<uint8_t, 1024> valid{};
-+  };
-+  thread_local ReadyPipelineCache tReadyCache;
-+  if (drawn && !g_pipelineTraceEnabled.load(std::memory_order_relaxed)) {
-+    const uint64_t epoch = g_readyCacheEpoch.load(std::memory_order_acquire);
-+    const size_t slot = static_cast<size_t>(runtimeKey) & 1023u;
-+    if (tReadyCache.epoch == epoch && tReadyCache.valid[slot] && tReadyCache.keys[slot] == runtimeKey) {
-+      g_demandHits.fetch_add(1, std::memory_order_relaxed);
-+      return runtimeKey;
-+    }
++  if (drawn && ready_pipeline_cache_hit(runtimeKey)) {
++    g_demandHits.fetch_add(1, std::memory_order_relaxed);
++    return runtimeKey;
 +  }
    bool notifyWorker = false;
    bool pipelineReady = false;
    bool createdPipeline = false;
-@@ -687,7 +702,7 @@ static PipelineRef find_pipeline_impl(PipelineRef runtimeKey, NewPipelineCallbac
+@@ -687,7 +726,7 @@ static PipelineRef find_pipeline_impl(PipelineRef runtimeKey, NewPipelineCallbac
      previouslyPending = g_pendingPipelines.contains(runtimeKey);
      if (drawn) {
        if (pipelineIt != g_pipelines.end()) {
@@ -45,25 +94,121 @@ index 89360a6..97b55ed 100644
        } else {
          ++g_demandMisses;
          // One report per compile, whichever draw asked first.
-@@ -784,6 +799,17 @@ static PipelineRef find_pipeline_impl(PipelineRef runtimeKey, NewPipelineCallbac
+@@ -784,18 +823,36 @@ static PipelineRef find_pipeline_impl(PipelineRef runtimeKey, NewPipelineCallbac
    if (blocking && !pipelineReady) {
      std::unique_lock lock{g_pipelineMutex};
      g_pipelineReadyCv.wait(lock, [=] { return g_pipelines.contains(runtimeKey) || g_pipelineThreadEnd; });
 +    pipelineReady = g_pipelines.contains(runtimeKey);
 +  }
 +  if (pipelineReady && drawn) {
-+    const uint64_t epoch = g_readyCacheEpoch.load(std::memory_order_acquire);
-+    if (tReadyCache.epoch != epoch) {
-+      tReadyCache.valid.fill(0);
-+      tReadyCache.epoch = epoch;
-+    }
-+    const size_t slot = static_cast<size_t>(runtimeKey) & 1023u;
-+    tReadyCache.keys[slot] = runtimeKey;
-+    tReadyCache.valid[slot] = 1;
++    ready_pipeline_cache_store(runtimeKey);
    }
    return runtimeKey;
  }
-@@ -1756,7 +1782,7 @@ AuroraPipelineWarmupStatus pipeline_warmup_status() {
+ 
++static PipelineRef resolve_pipeline_with_keys(ShaderType type, HashType configKey, PipelineRef runtimeKey,
++                                              const gx::PipelineConfig& config, const RenderTargetLayout& layout,
++                                              PipelinePriority priority, const DemandRequest* demand = nullptr) {
++  return find_pipeline_impl(
++      runtimeKey, [config, layout] { return create_pipeline(config, layout); },
++      {type, configKey, config.version, layout.key}, priority,
++      [config, layout](auto done) { create_pipeline_async(config, layout, std::move(done)); }, demand);
++}
++
+ static PipelineRef resolve_pipeline(ShaderType type, const gx::PipelineConfig& config, const RenderTargetLayout& layout,
+                                     PipelinePriority priority, const DemandRequest* demand = nullptr) {
+   const auto configKey = xxh3_hash(config, static_cast<HashType>(type));
+   const auto runtimeKey = xxh3_hash(layout.key, configKey);
++  return resolve_pipeline_with_keys(type, configKey, runtimeKey, config, layout, priority, demand);
++}
++
++static PipelineRef resolve_pipeline_with_keys(ShaderType type, HashType configKey, PipelineRef runtimeKey,
++                                              const clear::PipelineConfig& config, const RenderTargetLayout& layout,
++                                              PipelinePriority priority, const DemandRequest* demand = nullptr) {
+   return find_pipeline_impl(
+-      runtimeKey, [config, layout] { return create_pipeline(config, layout); },
+-      {type, configKey, config.version, layout.key}, priority,
+-      [config, layout](auto done) { create_pipeline_async(config, layout, std::move(done)); }, demand);
++      runtimeKey, [config, layout] { return CompiledPipeline{.main = create_pipeline(config, layout)}; },
++      {type, configKey, config.version, layout.key}, priority, {}, demand);
+ }
+ 
+ static PipelineRef resolve_pipeline(ShaderType type, const clear::PipelineConfig& config,
+@@ -803,9 +860,7 @@ static PipelineRef resolve_pipeline(ShaderType type, const clear::PipelineConfig
+                                     const DemandRequest* demand = nullptr) {
+   const auto configKey = xxh3_hash(config, static_cast<HashType>(type));
+   const auto runtimeKey = xxh3_hash(layout.key, configKey);
+-  return find_pipeline_impl(
+-      runtimeKey, [config, layout] { return CompiledPipeline{.main = create_pipeline(config, layout)}; },
+-      {type, configKey, config.version, layout.key}, priority, {}, demand);
++  return resolve_pipeline_with_keys(type, configKey, runtimeKey, config, layout, priority, demand);
+ }
+ 
+ #ifdef AURORA_ENABLE_RMLUI
+@@ -1444,28 +1499,40 @@ void set_pipeline_demand_miss_callback(AuroraPipelineDemandMissCallback callback
+ }
+ 
+ PipelineRef find_pipeline(const clear::PipelineConfig& config, const RenderTargetLayout& layout) {
+-  const auto frame = current_frame();
+   const auto configKey = xxh3_hash(config, static_cast<HashType>(ShaderType::Clear));
+-  const bool learned = remember_pipeline_config(ShaderType::Clear, config, frame, true);
++  const auto runtimeKey = xxh3_hash(layout.key, configKey);
++  if (ready_pipeline_cache_hit(runtimeKey)) {
++    g_demandHits.fetch_add(1, std::memory_order_relaxed);
++    return runtimeKey;
++  }
++  const auto frame = current_frame();
++  const bool learned = remember_pipeline_config_with_key(ShaderType::Clear, configKey, config, frame, true);
+   observe_pipeline_config(ShaderType::Clear, configKey);
+   // A hardware draw/clear must execute at this FIFO position. An unfinished
+   // native pipeline is a compilation wait, never permission to drop the draw:
+   // the compile starts now and the encoder waits for it (get_pipeline).
+   const DemandRequest request{ShaderType::Clear, config.version, configKey, &config, sizeof(config), frame, learned};
+-  return resolve_pipeline(ShaderType::Clear, config, layout, PipelinePriority::Demand, &request);
++  return resolve_pipeline_with_keys(ShaderType::Clear, configKey, runtimeKey, config, layout, PipelinePriority::Demand,
++                                    &request);
+ }
+ 
+ PipelineRef find_pipeline(const gx::PipelineConfig& config, const RenderTargetLayout& layout) {
+-  const auto frame = current_frame();
+   const auto configKey = xxh3_hash(config, static_cast<HashType>(ShaderType::GX));
+-  const bool learned = remember_pipeline_config(ShaderType::GX, config, frame, true);
++  const auto runtimeKey = xxh3_hash(layout.key, configKey);
++  if (ready_pipeline_cache_hit(runtimeKey)) {
++    g_demandHits.fetch_add(1, std::memory_order_relaxed);
++    return runtimeKey;
++  }
++  const auto frame = current_frame();
++  const bool learned = remember_pipeline_config_with_key(ShaderType::GX, configKey, config, frame, true);
+   observe_pipeline_config(ShaderType::GX, configKey);
+   // A hardware draw/clear must execute at this FIFO position. An unfinished
+   // native pipeline is a compilation wait, never permission to drop the draw:
+   // the compile starts now and the encoder waits for it (get_pipeline), so
+   // pipelines several draws miss in one frame compile in parallel.
+   const DemandRequest request{ShaderType::GX, config.version, configKey, &config, sizeof(config), frame, learned};
+-  return resolve_pipeline(ShaderType::GX, config, layout, PipelinePriority::Demand, &request);
++  return resolve_pipeline_with_keys(ShaderType::GX, configKey, runtimeKey, config, layout, PipelinePriority::Demand,
++                                    &request);
+ }
+ 
+ #ifdef AURORA_ENABLE_RMLUI
+@@ -1585,6 +1652,7 @@ bool begin_pipeline_generation() {
+     g_pipelineGenerationOpen = true;
+     g_scopeCensusOpen = false;
+     generation = ++g_pipelineGeneration;
++    g_readyCacheEpoch.fetch_add(1, std::memory_order_release);
+   }
+   pipeline_trace("event=generation-reset generation={} frame={} previous_configs={}",
+                  generation, current_frame(), previousConfigs);
+@@ -1711,6 +1779,7 @@ static bool seal_pipeline_generation_impl(std::optional<uint64_t> resourceScope)
+       g_scopeCensusOpen = false;
+       g_pipelineGenerationOpen = false;
+       g_pipelineCacheScheduling = false;
++      g_readyCacheEpoch.fetch_add(1, std::memory_order_release);
+     }
+     try { if (g_pipelineTraceEnabled) {
+       std::string scopeText;
+@@ -1756,7 +1825,7 @@ AuroraPipelineWarmupStatus pipeline_warmup_status() {
        .pendingPipelines = g_pendingPipelines.size(),
        .compilingPipelines = g_activePipelineCompilations + static_cast<uint64_t>(g_gpuCachePruning),
        .failedPipelines = g_failedPipelines,
@@ -72,7 +217,15 @@ index 89360a6..97b55ed 100644
        .demandMisses = g_demandMisses,
        .demandWaitNanoseconds = g_demandWaitNanoseconds,
        .ready = g_pipelineCacheInitialized && !g_scopeCensusOpen && !g_pipelineDiscoveryOpen && !g_pipelineCacheScheduling && g_pendingPipelines.empty() &&
-@@ -1787,7 +1813,8 @@ void initialize_pipeline_cache() {
+@@ -1777,6 +1846,7 @@ void initialize_pipeline_cache() {
+     g_pipelineGeneration = 0;
+     // Startup is generation zero: initial resource hooks have no reset call.
+     g_pipelineGenerationOpen = g_config.automaticPipelinePreparation;
++    g_readyCacheEpoch.fetch_add(1, std::memory_order_release);
+     g_scopeCensusOpen = false;
+     g_pipelineScope.reset();
+     g_pipelineResourceScope.reset();
+@@ -1787,7 +1857,8 @@ void initialize_pipeline_cache() {
      g_gpuCachePruning = false;
      g_activePipelineCompilations = 0;
      g_failedPipelines = 0;
@@ -82,7 +235,7 @@ index 89360a6..97b55ed 100644
      g_demandReports.clear();
    }
  
-@@ -1849,9 +1876,11 @@ void shutdown_pipeline_cache() {
+@@ -1849,9 +1920,11 @@ void shutdown_pipeline_cache() {
      g_gpuCachePruning = false;
      g_activePipelineCompilations = 0;
      g_failedPipelines = 0;
