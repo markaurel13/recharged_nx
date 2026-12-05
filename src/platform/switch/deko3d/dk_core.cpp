@@ -288,11 +288,23 @@ void Core::BeginFrameSlot() {
                 } buckets[8]{};
                 uint32_t bucketCount = 0;
             } s_gpuProf;
+            static uint32_t s_slowCooldown = 0;
+            if (s_slowCooldown > 0) --s_slowCooldown;
+            bool printedSlow = false;
             for (uint32_t i = 0; i < slot.profSpanCount; ++i) {
                 const uint64_t t0 = slot.profCpu[i * 4u + 1u];
                 const uint64_t t1 = slot.profCpu[i * 4u + 3u];
                 const uint64_t dt = (t1 >= t0) ? dkTimestampToNs(t1 - t0) : 0;
                 const ProfSpan& sp = slot.profSpans[i];
+                if (sp.kind == ProfKind::SlowDraw) {
+                    if (dt > 5'000'000ull && s_slowCooldown == 0) {
+                        std::fprintf(stderr, "[dk-slow-draw] #%u(%ux%u) count=%u fs=%016llx gpu=%.2fms\n",
+                                     sp.h, sp.w, sp.samples, sp.draws,
+                                     static_cast<unsigned long long>(sp.fsHash), dt / 1e6);
+                        printedSlow = true;
+                    }
+                    continue;
+                }
                 s_gpuProf.ns[static_cast<size_t>(sp.kind)] += dt;
                 if (sp.kind == ProfKind::PassMain || sp.kind == ProfKind::PassOff) {
                     ++s_gpuProf.passes;
@@ -320,6 +332,7 @@ void Core::BeginFrameSlot() {
                     }
                 }
             }
+            if (printedSlow) s_slowCooldown = 60;
             if (++s_gpuProf.frames >= 120) {
                 const double inv = 1.0 / (static_cast<double>(s_gpuProf.frames) * 1e6);
                 const double invF = 1.0 / static_cast<double>(s_gpuProf.frames);

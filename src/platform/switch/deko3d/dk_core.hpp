@@ -41,6 +41,7 @@ enum class ProfKind : uint8_t {
     CopyT2T = 5,
     Compute = 6,
     ClearBuf = 7,
+    SlowDraw = 8,
 };
 
 struct ProfSpan {
@@ -49,6 +50,7 @@ struct ProfSpan {
     uint16_t h = 0;
     uint8_t samples = 1;
     uint32_t draws = 0;
+    uint64_t fsHash = 0;
 };
 
 struct FrameSlot {
