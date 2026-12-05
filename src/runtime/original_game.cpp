@@ -1294,9 +1294,13 @@ int mscharged::RunOriginalGame(int argc, char** argv,
             // A replay plays with the tweaks it was recorded with, the title
             // passed at once (Skip intro).
             // (A set watched before its first game: each game's come with it.)
-            const unsigned moduleTweaks=!spectating ? launch.settings.ModuleTweakMask()
+            const unsigned moduleTweaks=(!spectating ? launch.settings.ModuleTweakMask()
                 : (replaySetup.tweaks&~kReplayViewerTweaks)|(launch.settings.ModuleTweakMask()&kReplayViewerTweaks)
-                    |mscharged::GameTweakBit(mscharged::GameTweak::SkipIntro);
+                    |mscharged::GameTweakBit(mscharged::GameTweak::SkipIntro))
+#if !defined(MSCHARGED_HAS_GAME_OVERLAY)
+                &~mscharged::GameTweakBit(mscharged::GameTweak::OverrideRetailMenus)
+#endif
+                ;
             const unsigned tweaks=!spectating ? launch.settings.GameTweakMask() : moduleTweaks;
             auto* configureTweaks=reinterpret_cast<void(*)(unsigned)>(
                 mscharged::platform::FindNativeModuleSymbol(module,"charged_configure_tweaks"));

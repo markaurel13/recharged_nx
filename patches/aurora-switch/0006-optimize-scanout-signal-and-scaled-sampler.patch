@@ -1,5 +1,5 @@
 diff --git a/lib/gfx/scanout.cpp b/lib/gfx/scanout.cpp
-index 502156f..c73f8a6 100644
+index 502156f..3b47c02 100644
 --- a/lib/gfx/scanout.cpp
 +++ b/lib/gfx/scanout.cpp
 @@ -123,6 +123,7 @@ constexpr auto ScaledShader = R"(
@@ -125,7 +125,7 @@ index 502156f..c73f8a6 100644
      const auto encoder = webgpu::g_device.CreateCommandEncoder();
      // Preserve the exact physical field history independently from desktop output.
 -    encode_signal(encoder, signal, effective, snapshot, layout, pipeline, true);
-+    if (picture == AURORA_DESKTOP_SIGNAL || (effective.tv_mode & 3u) == VI_INTERLACE) {
++    if (picture == AURORA_DESKTOP_SIGNAL) {
 +      encode_signal(encoder, signal, effective, snapshot, layout, pipeline, true);
 +    }
      encode_signal(encoder, desktop, desktop_view(effective, picture, tvFrame), snapshot, layout, desktopPipeline,
