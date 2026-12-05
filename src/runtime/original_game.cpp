@@ -4830,7 +4830,14 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                     }
                 }
             }
+#if defined(__SWITCH__)
+            static std::uint64_t s_lpMovUs=0,s_lpMenuUs=0,s_lpOvUs=0,s_lpObsUs=0,s_lpCnt=0;
+            const auto lp_mov0=std::chrono::steady_clock::now();
+#endif
             mscharged::diagnostic::ServiceMovieHardware();
+#if defined(__SWITCH__)
+            s_lpMovUs+=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-lp_mov0).count());
+#endif
             if(requestSH) {
                 const auto status=requestSH();
                 if(status!=lastRequest) {
@@ -4841,7 +4848,13 @@ int mscharged::RunOriginalGame(int argc, char** argv,
             const auto now=std::chrono::steady_clock::now();
             if(framePacing) framePacing->Update(now);
             serviceChallengeCard(now);
+#if defined(__SWITCH__)
+            const auto lp_menu0=std::chrono::steady_clock::now();
+#endif
             if(menuInput) menuInput->Service(now);
+#if defined(__SWITCH__)
+            s_lpMenuUs+=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-lp_menu0).count());
+#endif
 #if defined(MSCHARGED_HAS_GAME_OVERLAY)
             if(hostMenus) {
                 ChargedMenuSnapshot menu{};
@@ -5253,7 +5266,13 @@ int mscharged::RunOriginalGame(int argc, char** argv,
 #endif
                 hostOverlay->SetStatusHover(hover);
                 hostOverlay->SetCommunityHover(communityHover);
+#if defined(__SWITCH__)
+                const auto lp_ov0=std::chrono::steady_clock::now();
+#endif
                 hostOverlay->Update(size.native_fb_width,size.native_fb_height,now);
+#if defined(__SWITCH__)
+                s_lpOvUs+=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-lp_ov0).count());
+#endif
                 if(const auto button=statusButton())
                     mscharged::platform::SetHotkeyClickArea(mscharged::platform::HostClickStatus,
                         (*button)[0],(*button)[1],(*button)[2],(*button)[3],
@@ -5289,9 +5308,22 @@ int mscharged::RunOriginalGame(int argc, char** argv,
 #if defined(__SWITCH__)
                 const auto gx_t0=std::chrono::steady_clock::now();
 #endif
-                frame(delta); observeOptions(); observeBoot(); observePresence(); observeCompetitive(); observeRanked(); observeNetplay(); observeOnlineMatch(); observeReplays(); AuroraGXEndDrawReceipt(); ++frames;
+                frame(delta);
 #if defined(__SWITCH__)
-                const auto gx_game_us=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-gx_t0).count());
+                const auto lp_obs0=std::chrono::steady_clock::now();
+#endif
+                observeOptions(); observeBoot(); observePresence(); observeCompetitive(); observeRanked(); observeNetplay(); observeOnlineMatch(); observeReplays(); AuroraGXEndDrawReceipt(); ++frames;
+#if defined(__SWITCH__)
+                const auto lp_end=std::chrono::steady_clock::now();
+                const auto gx_game_us=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(lp_end-gx_t0).count());
+                s_lpObsUs+=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(lp_end-lp_obs0).count());
+                if(++s_lpCnt>=60) {
+                    const double d=double(s_lpCnt);
+                    std::fprintf(stderr,"[loop-perf] svcMov=%.2f menuIn=%.2f hostOv=%.2f obs=%.2f\n",
+                        double(s_lpMovUs)/1000.0/d, double(s_lpMenuUs)/1000.0/d,
+                        double(s_lpOvUs)/1000.0/d, double(s_lpObsUs)/1000.0/d);
+                    s_lpMovUs=s_lpMenuUs=s_lpOvUs=s_lpObsUs=s_lpCnt=0;
+                }
 #endif
                 mscharged::platform::FrameFinished(); // the freeze watch (#121)
 #if defined(__SWITCH__)
