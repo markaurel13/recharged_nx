@@ -382,8 +382,6 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
             }
         }
     }
-
-    dkCmdBufBarrier(cmdBuf, DkBarrier_Fragments, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
 }
 
 void ExecuteComputePass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const std::vector<RecordedComputeCmd>& cmds,
@@ -459,12 +457,26 @@ void ExecuteComputePass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const std::vector<Re
             break;
         }
     }
-
-    dkCmdBufBarrier(cmdBuf, DkBarrier_Full, DkInvalidateFlags_L2Cache | DkInvalidateFlags_Image);
 }
 
+struct BarrierState {
+    DkBarrier barrier = DkBarrier_None;
+    uint32_t inv = 0;
+    void Require(DkBarrier b, uint32_t flags) noexcept {
+        if (static_cast<uint32_t>(b) > static_cast<uint32_t>(barrier)) barrier = b;
+        inv |= flags;
+    }
+    void Flush(DkCmdBuf cmdBuf) noexcept {
+        if (barrier != DkBarrier_None || inv != 0) {
+            dkCmdBufBarrier(cmdBuf, barrier, inv);
+            barrier = DkBarrier_None;
+            inv = 0;
+        }
+    }
+};
+
 void ExecuteOp(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedOp& op, uint64_t& lastDescEpoch,
-               uint64_t& lastCodeEpoch) {
+               uint64_t& lastCodeEpoch, BarrierState& bs) {
     FrameSlot& slot = dev->core.ActiveSlot();
     int32_t profIdx = -1;
     if (slot.profGpu && slot.profSpanCount < FrameSlot::kMaxProfSpans) {
@@ -519,16 +531,20 @@ void ExecuteOp(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedOp& op, uint64_
     }
     switch (op.kind) {
     case RecordedCmdKind::RenderPass:
+        bs.Flush(cmdBuf);
         ExecuteRenderPass(dev, cmdBuf, op.renderPass, lastDescEpoch, lastCodeEpoch);
+        bs.Require(DkBarrier_Fragments, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
         break;
     case RecordedCmdKind::ComputePass:
+        bs.Flush(cmdBuf);
         ExecuteComputePass(dev, cmdBuf, op.computeCmds, lastDescEpoch, lastCodeEpoch);
+        bs.Require(DkBarrier_Full, DkInvalidateFlags_L2Cache | DkInvalidateFlags_Image);
         break;
     case RecordedCmdKind::CopyBufToBuf:
         if (op.srcBuf && op.dstBuf && !op.srcBuf->destroyed && !op.dstBuf->destroyed && op.byteSize > 0) {
             dkCmdBufCopyBuffer(cmdBuf, op.srcBuf->gpuAddr + op.srcOff, op.dstBuf->gpuAddr + op.dstOff,
                                static_cast<uint32_t>(op.byteSize));
-            dkCmdBufBarrier(cmdBuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
+            bs.Require(DkBarrier_Full, DkInvalidateFlags_L2Cache);
         }
         break;
     case RecordedCmdKind::CopyBufToTex:
@@ -546,7 +562,7 @@ void ExecuteOp(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedOp& op, uint64_
             dkCmdBufCopyBufferToImage(cmdBuf, &src, &dstView, &dstRect, 0);
             uint32_t inv = DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache;
             if (fi.isDepth) inv |= DkInvalidateFlags_Zcull;
-            dkCmdBufBarrier(cmdBuf, DkBarrier_Full, inv);
+            bs.Require(DkBarrier_Full, inv);
         }
         break;
     case RecordedCmdKind::CopyTexToBuf:
@@ -561,9 +577,10 @@ void ExecuteOp(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedOp& op, uint64_
             const uint32_t z = (op.srcTex->dimension == WGPUTextureDimension_3D) ? op.srcOrigin.z : 0u;
             const DkImageRect srcRect{op.srcOrigin.x, op.srcOrigin.y, z, op.extent.width, op.extent.height,
                                       std::max(1u, op.extent.depthOrArrayLayers)};
-            dkCmdBufBarrier(cmdBuf, DkBarrier_Full, DkInvalidateFlags_Image);
+            bs.Require(DkBarrier_Full, DkInvalidateFlags_Image);
+            bs.Flush(cmdBuf);
             dkCmdBufCopyImageToBuffer(cmdBuf, &srcView, &srcRect, &dst, 0);
-            dkCmdBufBarrier(cmdBuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
+            bs.Require(DkBarrier_Full, DkInvalidateFlags_L2Cache);
         }
         break;
     case RecordedCmdKind::CopyTexToTex:
@@ -572,7 +589,8 @@ void ExecuteOp(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedOp& op, uint64_
                 (op.dstTex->dimension == WGPUTextureDimension_3D) ? std::max(1u, op.extent.depthOrArrayLayers) : 1u;
             const uint32_t numSlices =
                 (op.dstTex->dimension == WGPUTextureDimension_2D) ? std::max(1u, op.extent.depthOrArrayLayers) : 1u;
-            dkCmdBufBarrier(cmdBuf, DkBarrier_Fragments, DkInvalidateFlags_Image);
+            bs.Require(DkBarrier_Fragments, DkInvalidateFlags_Image);
+            bs.Flush(cmdBuf);
             for (uint32_t l = 0; l < numSlices; ++l) {
                 const DkImageView srcV = MakeLayerMipView(op.srcTex, op.srcMip, op.srcOrigin.z + l);
                 const DkImageView dstV = MakeLayerMipView(op.dstTex, op.dstMip, op.dstOrigin.z + l);
@@ -584,7 +602,7 @@ void ExecuteOp(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedOp& op, uint64_
             }
             uint32_t inv = DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache;
             if (op.dstTex->formatInfo.isDepth) inv |= DkInvalidateFlags_Zcull;
-            dkCmdBufBarrier(cmdBuf, DkBarrier_Fragments, inv);
+            bs.Require(DkBarrier_Fragments, inv);
         }
         break;
     case RecordedCmdKind::ClearBuf:
@@ -594,7 +612,7 @@ void ExecuteOp(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedOp& op, uint64_
             if (zeros.cpuAddr) {
                 std::memset(zeros.cpuAddr, 0, sz);
                 dkCmdBufCopyBuffer(cmdBuf, zeros.gpuAddr, op.dstBuf->gpuAddr + op.dstOff, sz);
-                dkCmdBufBarrier(cmdBuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
+                bs.Require(DkBarrier_Full, DkInvalidateFlags_L2Cache);
             }
         }
         break;
@@ -606,7 +624,8 @@ void ExecuteOp(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedOp& op, uint64_
         break;
     case RecordedCmdKind::ResolveQuerySet:
         if (op.querySet && op.dstBuf && !op.dstBuf->destroyed && op.querySet->cpuAddr) {
-            dkCmdBufBarrier(cmdBuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
+            bs.Require(DkBarrier_Full, DkInvalidateFlags_L2Cache);
+            bs.Flush(cmdBuf);
             // Wait for timestamp reports to land if needed, convert raw ticks to ns (1.6276x)
             std::vector<uint64_t> ns(op.queryCount);
             for (uint32_t i = 0; i < op.queryCount && (op.queryIndex + i) < op.querySet->count; ++i) {
@@ -699,14 +718,16 @@ void SubmitCommandBuffers(DkWgpuDevice* dev, size_t count, WGPUCommandBuffer con
     FrameSlot& slot = dev->core.ActiveSlot();
     uint64_t lastDescEpoch = 0;
     uint64_t lastCodeEpoch = 0;
+    BarrierState bs{};
 
     for (size_t i = 0; i < count; ++i) {
         auto* cb = reinterpret_cast<DkCommandBuffer*>(buffers[i]);
         if (!cb) continue;
         for (const auto& op : cb->ops) {
-            ExecuteOp(dev, slot.cmdBuf, op, lastDescEpoch, lastCodeEpoch);
+            ExecuteOp(dev, slot.cmdBuf, op, lastDescEpoch, lastCodeEpoch, bs);
         }
     }
+    bs.Flush(slot.cmdBuf);
 
     dkCmdBufSignalFence(slot.cmdBuf, &slot.fence, true);
     const DkCmdList list = dkCmdBufFinishList(slot.cmdBuf);
