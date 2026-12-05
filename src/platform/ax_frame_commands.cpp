@@ -50,7 +50,11 @@ void Stage(NativeAXPreparedCommandFrame& f,NativeDSPMemoryEndpoint e,std::uint32
     for(const auto& w:f.writes)
         if(std::uint64_t(a)<std::uint64_t(w.address)+w.after.size() && w.address<end)
             throw std::runtime_error("AX original output/AUX writable spans overlap");
+#if defined(__SWITCH__)
+    f.written_bytes+=after.size();f.writes.push_back({a,{},std::move(after)});
+#else
     f.written_bytes+=after.size();f.writes.push_back({a,Read(e,a,after.size()),std::move(after)});
+#endif
 }
 // Voice storage of the previous frame on this thread (RecycleNativeAXCommandFrame).
 thread_local std::vector<NativeAXPreparedVoiceFrame> spare_voices;
@@ -130,10 +134,15 @@ NativeAXPreparedCommandFrame PrepareNativeAXCommandFrame(
     if(!bytes || bytes>128 || bytes%2 || address%2)
         throw NativeAXCommandError(NativeAXFailure::InvalidListExtent,0,"AX staged list must be an aligned original128-byte slot");
     NativeAXPreparedCommandFrame f;f.before=f.after=history;
+#if !defined(__SWITCH__)
     const auto list_before=Capture(f,memory,address,bytes);
     const auto list=ReadNativeAXCommandList(memory,address,bytes);
     if(Read(memory,address,bytes)!=list_before)
         throw std::runtime_error("AX source command list changed while parsing");
+#else
+    Capture(f,memory,address,bytes);
+    const auto list=ReadNativeAXCommandList(memory,address,bytes);
+#endif
     f.consumed_words=list.consumed_words;
     std::size_t next=0;
     auto Take=[&](NativeAXOpcode op)->const NativeAXCommand& {
@@ -182,8 +191,11 @@ NativeAXPreparedCommandFrame PrepareNativeAXCommandFrame(
         seen[f.voice_count++]=voice_address;
         if(voice.was_running) {
             ++f.active_voices;
-            for(unsigned c=0;c<12;++c)for(unsigned i=0;i<96;++i)
-                buses[c][i]=StoreBus(std::int64_t(buses[c][i])+voice.buses[c][i]);
+            for(unsigned c=0;c<12;++c) {
+                if(!(voice.active_buses_mask&(1u<<c)))continue;
+                for(unsigned i=0;i<96;++i)
+                    buses[c][i]=StoreBus(std::int64_t(buses[c][i])+voice.buses[c][i]);
+            }
             // 0CB3/0CD0 accumulate a voice's selected remote channels in place.
             if(voice.remote_enabled)for(unsigned c=0;c<8;++c)if(voice.remote.mixed&(1u<<c))
                 for(unsigned i=0;i<18;++i)
@@ -318,8 +330,12 @@ void RecycleNativeAXCommandFrame(NativeAXPreparedCommandFrame&& frame) noexcept 
 }
 void CommitNativeAXCommandFrame(NativeDSPMemoryEndpoint memory,const NativeAXPreparedCommandFrame& f,
                                NativeAXCommandHistory& history) {
+#if !defined(__SWITCH__)
     ValidateNativeAXCommandCommit(memory,f,history);
     for(const auto& voice:f.voices)if(voice.was_running)CommitNativeAXVoiceFrame(memory,voice);
+#else
+    for(const auto& voice:f.voices)if(voice.was_running)DSPBackendWriteMemory(memory,voice.parameter_address,voice.parameters_after.data(),voice.parameters_after.size());
+#endif
     for(const auto& w:f.writes)DSPBackendWriteMemory(memory,w.address,w.after.data(),w.after.size());
     history=f.after;
 }

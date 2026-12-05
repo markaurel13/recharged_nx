@@ -151,12 +151,13 @@ void PrepareNativeAXADPCMVoiceInto(NativeAXPreparedVoiceFrame& result,
     NativeDSPMemoryEndpoint endpoint, std::uint32_t address,
     const NativeAXCoefficientView& coefficients) {
     result.parameter_address = address;
-    result.remote_enabled = false; result.decoded_samples = 0; result.loops = 0;
+    result.remote_enabled = false; result.active_buses_mask = 0; result.decoded_samples = 0; result.loops = 0;
     result.was_running = false; result.end_reached = false;
     DSPBackendReadMemory(endpoint, address, result.parameters_before.data(), result.parameters_before.size());
     if (Word(result.parameters_before.data() + 4) != address)
         Fail(NativeAXVoiceFailure::InvalidSelfAddress, "AX voice PB has no genuine self address");
-    auto state = ReadNativeAXADPCMState(endpoint, address);
+    auto state = ParseNativeAXADPCMState(result.parameters_before.data());
+#if !defined(__SWITCH__)
     // There is no whole-job lease in per-transfer DSP memory calls. Detect a
     // source mutation even during these two reads; the original device fence
     // must still exclude all CPU changes for this whole prepare/commit job.
@@ -164,13 +165,16 @@ void PrepareNativeAXADPCMVoiceInto(NativeAXPreparedVoiceFrame& result,
     DSPBackendReadMemory(endpoint, address, verified.data(), verified.size());
     if (verified != result.parameters_before)
         Fail(NativeAXVoiceFailure::SourceChanged, "AX source PB changed while preparing its device frame");
-    result.parameters_after = result.parameters_before;
+#endif
     result.was_running = state.running;
     if (!state.running) return;
+    result.parameters_after = result.parameters_before;
     // A running voice starts from zeroed signals, as a new frame does; disabled
     // buses stay zero. A stopped voice leaves them alone: nobody reads them.
+#if !defined(__SWITCH__)
     for (auto& bus : result.buses) bus.fill(0);
     result.resampled.fill(0); result.enveloped.fill(0); result.filtered.fill(0);
+#endif
     result.remote = {};
     if (state.src_select > 1)
         Fail(NativeAXVoiceFailure::UnsupportedSRC,
@@ -210,25 +214,36 @@ void PrepareNativeAXADPCMVoiceInto(NativeAXPreparedVoiceFrame& result,
     // at firmware038E..0395. Stopped voices skip these stores entirely.
     std::fill(after + 0x52, after + 0x6a, 0);
     std::fill(after + 0xfa, after + 0x10a, 0);
+    std::array<std::int16_t, 96> raw_buf{};
+    std::size_t raw_pos = 0, raw_len = 0;
+    std::size_t raw_remaining = static_cast<std::size_t>(
+        (std::uint64_t(fraction) + std::uint64_t(state.ratio) * 96ull) >> 16);
     for (std::size_t i = 0; i < 96; ++i) {
         const auto position = fraction + state.ratio;
         const auto count = position >> 16;
         fraction = position & 0xffff;
         for (std::uint32_t n = 0; n < count; ++n) {
             std::int16_t sample = 0;
-            if (state.running) {
-                const auto decoded = DecodeNativeAXRawADPCM(endpoint, state, 1);
+            if (raw_pos >= raw_len && state.running && raw_remaining > 0) {
+                const auto batch = std::min<std::size_t>(raw_remaining, raw_buf.size());
+                const auto decoded = DecodeNativeAXRawADPCM(endpoint, state, batch);
                 state = decoded.next;
-                sample = decoded.samples[0];
+                raw_buf = decoded.samples;
+                raw_len = decoded.samples_decoded;
+                raw_pos = 0;
                 result.decoded_samples += decoded.samples_decoded;
                 result.loops += decoded.loops;
                 result.end_reached |= decoded.end_reached;
             }
+            if (raw_pos < raw_len) sample = raw_buf[raw_pos++];
+            if (raw_remaining > 0) --raw_remaining;
             // Original end IRQ F61..F71 switches AR2 to the initialized zero
             // cell0CE9 for a nonloop voice; the rest of its96-sample FIR/VE
             // frame still executes. Its accelerator histories stay terminal.
-            std::rotate(history.begin(), history.begin() + 1, history.end());
-            history.back() = sample;
+            history[0] = history[1];
+            history[1] = history[2];
+            history[2] = history[3];
+            history[3] = sample;
         }
         if (state.src_select == 0) {
             const auto taps = coefficients.Row(state.coefficient_select, static_cast<std::uint16_t>(fraction));
@@ -278,6 +293,7 @@ void PrepareNativeAXADPCMVoiceInto(NativeAXPreparedVoiceFrame& result,
     for (std::size_t bus = 0; bus < MixBuses.size(); ++bus) {
         const auto& selected = MixBuses[bus];
         if (!(mixer & (std::uint32_t(1) << selected.enabled))) continue;
+        result.active_buses_mask |= static_cast<std::uint16_t>(1u << bus);
         auto volume = Half(before + 0x14 + bus * 4);
         const auto volume_delta = Signed(Half(before + 0x16 + bus * 4));
         const bool ramp = (mixer & (std::uint32_t(1) << selected.ramp)) != 0;

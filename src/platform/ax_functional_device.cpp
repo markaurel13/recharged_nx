@@ -104,11 +104,15 @@ struct NativeAXFunctionalDevice::State {
         auto& s=*static_cast<State*>(context);s.RequireOwner();
         if(!s.initialized||memory.generation!=s.memory.generation)
             throw std::logic_error("functional AX processing precedes its actual native initialization");
+#if !defined(__SWITCH__)
         s.ValidateBindings();
+#endif
         if(bytes!=128||(address!=s.bindings.addresses[0]&&address!=s.bindings.addresses[0]+128))
             throw std::invalid_argument("functional AX request is not an actual source command slot");
         const NativeDSPMemoryScope transfers; // one lock for the whole command frame
+#if !defined(__SWITCH__)
         s.ValidateList(ReadNativeAXCommandList(memory,address,bytes));
+#endif
         auto frame=PrepareNativeAXCommandFrame(memory,address,bytes,s.history,s.filter.View());
         for(const auto& voice:frame.voices) {
             s.Role(1,voice.parameter_address,320);
