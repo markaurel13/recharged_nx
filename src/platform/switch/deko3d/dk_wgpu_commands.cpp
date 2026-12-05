@@ -446,12 +446,17 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
             ++g_dkCpuProf.draws;
             if (flushDrawState() && idxBuf && !idxBuf->destroyed) {
                 uint32_t drawCount = cmd.u[0];
-                // Performance mode: cap massive full-screen blended particle/trail overdraw
+                // Performance mode: cap massive full-screen blended 3D particle/trail overdraw
+                // (blend=1, depthTest=1, depthWrite=0; excludes 2D HUD/font text which has depthTest=0)
                 // in low-draw cinematic sequences (Megastrike shot & goalie save) to keep 60 FPS.
-                if (perfMode && profileSlowDraws && curPipe->hasFragment &&
+                const bool isBlendedParticle =
+                    (curPipe->colorState.blendEnableMask & 1u) != 0u &&
+                    curPipe->depthStencil.depthTestEnable == 1u &&
+                    curPipe->depthStencil.depthWriteEnable == 0u;
+                if (perfMode && profileSlowDraws && isBlendedParticle && curPipe->hasFragment &&
                     curPipe->fs.wgslHash == 0xd7a811a544b5d7a7ull && drawCount >= 36 && (drawCount % 6u) == 0u) {
                     const uint32_t quads = drawCount / 6u;
-                    const uint32_t targetQuads = std::min<uint32_t>(5u, std::max<uint32_t>(2u, (quads + 4u) / 5u));
+                    const uint32_t targetQuads = std::min<uint32_t>(3u, std::max<uint32_t>(2u, (quads + 5u) / 6u));
                     drawCount = targetQuads * 6u;
                 }
                 const int32_t sdIdx = beginSlowDraw(drawCount);
