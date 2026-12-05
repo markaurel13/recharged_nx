@@ -238,6 +238,20 @@ struct Registry
     // the rollback leaves alone (IgnoreGameByteProducersIn) are not counted.
     std::uint64_t live_reservations = 0;
     std::uintptr_t ignored_start = 0, ignored_end = 0;
+    struct RecordCacheSlot
+    {
+        Records::iterator it;
+        std::uintptr_t base = 0;
+        std::uintptr_t end = 0;
+        std::uintptr_t next_key = 0;
+        bool valid = false;
+    };
+    RecordCacheSlot record_cache[4]{};
+    unsigned record_cache_cursor = 0;
+    void InvalidateRecordCache() noexcept
+    {
+        for (auto& slot : record_cache) slot.valid = false;
+    }
 };
 Registry& State()
 {
@@ -302,6 +316,7 @@ void EraseBackingRange(Registry& state, std::uintptr_t address, unsigned long by
     auto first = records.lower_bound(address);
     auto last = records.lower_bound(address + bytes);
     records.erase(first, last);
+    state.InvalidateRecordCache();
     state.heap_owners.erase(state.heap_owners.lower_bound(address), state.heap_owners.lower_bound(address + bytes));
 }
 bool Contains(std::uintptr_t base, std::size_t bytes, std::uintptr_t address, std::size_t count)
@@ -313,9 +328,18 @@ bool Overlaps(std::uintptr_t a, std::size_t n, std::uintptr_t b, std::size_t m)
 {
     return n && m && (a <= b ? b - a < n : a - b < m);
 }
-Records::iterator Containing(Records& records, std::uintptr_t address, std::size_t count)
+Records::iterator Containing(Registry& state, std::uintptr_t address, std::size_t count)
 {
+    auto& records = state.records;
     if (!count) return records.end();
+    for (const auto& slot : state.record_cache)
+    {
+        if (slot.valid && address >= slot.base && address < slot.end && count <= slot.end - address
+            && (slot.next_key == 0 || (address < slot.next_key && count <= slot.next_key - address)))
+        {
+            return slot.it;
+        }
+    }
     auto upper = records.upper_bound(address);
     auto candidate = upper;
     while (candidate != records.begin())
@@ -328,6 +352,13 @@ Records::iterator Containing(Records& records, std::uintptr_t address, std::size
             throw std::invalid_argument("Byte span leaves its actual source allocation");
         if (upper != records.end() && upper->first - address < count)
             throw std::invalid_argument("Byte span crosses a live nested allocation");
+        const auto next = std::next(candidate);
+        auto& slot = state.record_cache[state.record_cache_cursor++ & 3u];
+        slot.it = candidate;
+        slot.base = candidate->first;
+        slot.end = candidate->first + candidate->second.bytes;
+        slot.next_key = next != records.end() ? next->first : 0;
+        slot.valid = true;
         return candidate;
     }
     return records.end();
@@ -696,6 +727,7 @@ void GameAllocationReservation::Commit(void* pointer)
             pending.record = std::move(insertion.node);
             throw std::logic_error("Original allocator returned an already live allocation");
         }
+        state.InvalidateRecordCache();
         // New in this epoch: a rollback to the last mark erases it whole.
         insertion.position->second.saved_epoch = state.epoch;
         if (state.checkpoint) state.journal.push_back({reinterpret_cast<std::uintptr_t>(pointer), {}});
@@ -734,7 +766,7 @@ void GameAllocationDeviceReservation::Prepare(const void* pointer, std::size_t b
     auto found = state.records.find(address);
     if (found == state.records.end() || found->second.incarnation < pending.minimum_incarnation
         || bytes > found->second.bytes || found->second.device.data
-        || Containing(state.records, address, bytes) != found)
+        || Containing(state, address, bytes) != found)
         throw std::invalid_argument("Game device lease requires its exact fresh original allocation");
     pending.address = address; pending.incarnation = found->second.incarnation;
 }
@@ -766,7 +798,7 @@ void RetireGameAllocationDevicePins(const void* pointer)
 bool FindGameAllocationSpan(const void* pointer, std::size_t bytes, GameAllocationSpan& result)
 {
     auto& state = State(); std::lock_guard lock(state.mutex);
-    auto found = Containing(state.records, reinterpret_cast<std::uintptr_t>(pointer), bytes);
+    auto found = Containing(state, reinterpret_cast<std::uintptr_t>(pointer), bytes);
     if (found == state.records.end()) return false;
     ValidateMemoryExtent(found->second,reinterpret_cast<std::uintptr_t>(pointer),bytes);
     result = Describe(found); return true;
@@ -775,7 +807,7 @@ bool FindGameCompletedSpan(const void* pointer, std::size_t bytes, GameCompleted
 {
     auto& state = State(); std::lock_guard lock(state.mutex);
     auto address = reinterpret_cast<std::uintptr_t>(pointer);
-    auto found = Containing(state.records, address, bytes);
+    auto found = Containing(state, address, bytes);
     if (found == state.records.end()) return false;
     ValidateMemoryExtent(found->second,address,bytes);
     ByteSpan origin{};
@@ -787,7 +819,7 @@ GameByteDomain FindGameByteDomain(const void* pointer, std::size_t bytes)
 {
     auto& state = State(); std::lock_guard lock(state.mutex);
     const auto address = reinterpret_cast<std::uintptr_t>(pointer);
-    auto found = Containing(state.records, address, bytes);
+    auto found = Containing(state, address, bytes);
     if (found == state.records.end()) throw std::invalid_argument("Bytes have no actual source allocation");
     ValidateMemoryExtent(found->second,address,bytes);
     auto span = found->second.byte_spans.upper_bound(address);
@@ -809,7 +841,7 @@ void ProjectGameNativeHeaders(const void* source, std::size_t sourceBytes,
     const auto address = reinterpret_cast<std::uintptr_t>(source);
     if (sourceBytes > std::numeric_limits<std::uintptr_t>::max() - address)
         throw std::out_of_range("Native header source address extent overflows");
-    auto owner = Containing(state.records, address, sourceBytes);
+    auto owner = Containing(state, address, sourceBytes);
     ByteSpan origin{};
     if (owner == state.records.end() || !Completed(owner->second, address, sourceBytes, origin)
         || owner->first != reinterpret_cast<std::uintptr_t>(expected.allocation.base)
@@ -891,7 +923,7 @@ GameByteWriteReservation::GameByteWriteReservation(void* destination, std::size_
     if (physicalBytes < logicalBytes) throw std::invalid_argument("Physical write is shorter than logical bytes");
     auto& state = State(); std::lock_guard lock(state.mutex);
     const auto address = reinterpret_cast<std::uintptr_t>(destination);
-    auto owner = Containing(state.records, address, physicalBytes);
+    auto owner = Containing(state, address, physicalBytes);
     if (owner == state.records.end()) throw std::invalid_argument("Byte write has no actual source allocation");
     ValidateMemoryExtent(owner->second,address,physicalBytes);
     ValidateGraphicsExtent(owner->second, address, physicalBytes);
@@ -1000,7 +1032,7 @@ void GameByteWriteReservation::Complete(GameByteDomain domain)
     const auto address = token.completed.key();
     auto active = owner->second.pending_writes.find(address);
     if (active == owner->second.pending_writes.end() || active->second.tag != token.tag
-        || Containing(state.records, address, active->second.bytes) != owner)
+        || Containing(state, address, active->second.bytes) != owner)
         throw std::invalid_argument("Byte write source ownership changed");
     ValidateMemoryExtent(owner->second,address,active->second.bytes);
     if(token.memory_incarnation) {
@@ -1038,7 +1070,7 @@ GameNativeBackingReservation::GameNativeBackingReservation(const void* source,st
     if(!sourceBytes || !nativeBytes)throw std::invalid_argument("Native backing requires positive real extents");
     auto& state=State();std::lock_guard lock(state.mutex);
     const auto address=reinterpret_cast<std::uintptr_t>(source);
-    auto owner=Containing(state.records,address,sourceBytes);
+    auto owner=Containing(state,address,sourceBytes);
     ByteSpan origin{};
     if(owner!=state.records.end())ValidateMemoryExtent(owner->second,address,sourceBytes);
     if(owner==state.records.end() || !Completed(owner->second,address,sourceBytes,origin))
@@ -1071,7 +1103,7 @@ void GameNativeBackingReservation::Commit() {
     auto owner=state.records.find(token.allocation);
     ByteSpan origin{};
     if(owner==state.records.end() || owner->second.incarnation!=token.incarnation
-        || Containing(state.records,token.record.key(),token.record.mapped().source_bytes)!=owner
+        || Containing(state,token.record.key(),token.record.mapped().source_bytes)!=owner
         || !Completed(owner->second,token.record.key(),token.record.mapped().source_bytes,origin)
         || origin.logical_tag!=token.record.mapped().logical_tag)
         throw std::invalid_argument("Expanded backing belongs to a retired or overwritten source incarnation");
@@ -1127,7 +1159,7 @@ bool HoldsBacking(const Allocation& owner,std::uintptr_t source,const NativeBack
 bool FindGameNativeBacking(const void* source,std::size_t sourceBytes,GameNativeBackingSpan& result) {
     auto& state=State();std::lock_guard lock(state.mutex);
     auto address=reinterpret_cast<std::uintptr_t>(source);
-    auto owner=Containing(state.records,address,sourceBytes);
+    auto owner=Containing(state,address,sourceBytes);
     if(owner==state.records.end())return false;
     auto backing=owner->second.native_backings.find(address);
     ByteSpan origin{};
@@ -1143,7 +1175,7 @@ bool FindGameNativeBackingSource(const void* native, std::size_t nativeBytes,
     if (!native || !nativeBytes || !sourceProbe || !sourceProbeBytes) return false;
     auto& state = State(); std::lock_guard lock(state.mutex);
     const auto probe = reinterpret_cast<std::uintptr_t>(sourceProbe);
-    auto owner = Containing(state.records, probe, sourceProbeBytes);
+    auto owner = Containing(state, probe, sourceProbeBytes);
     if (owner == state.records.end()) return false;
     const auto address = reinterpret_cast<std::uintptr_t>(native);
     // At most one backing contains the native bytes; it must be one of this
@@ -1153,7 +1185,7 @@ bool FindGameNativeBackingSource(const void* native, std::size_t nativeBytes,
         || !Contains(source, found->source_bytes, probe, sourceProbeBytes)) return false;
     const auto& backing = *found;
     ByteSpan origin{};
-    if (Containing(state.records, source, backing.source_bytes) != owner
+    if (Containing(state, source, backing.source_bytes) != owner
         || !Completed(owner->second, source, backing.source_bytes, origin)
         || origin.logical_tag != backing.logical_tag) return false;
     result = {reinterpret_cast<const void*>(source), backing.source_bytes,
@@ -1172,7 +1204,7 @@ bool FindGameNativeBackingSource(const void* native, std::size_t nativeBytes,
     const auto [source, found] = IndexedNativeBacking(state, address, nativeBytes);
     if (!found) return false;
     const auto& backing = *found;
-    auto owner = Containing(state.records, source, backing.source_bytes);
+    auto owner = Containing(state, source, backing.source_bytes);
     ByteSpan origin{};
     if (owner == state.records.end() || !HoldsBacking(owner->second, source, found)
         || !Completed(owner->second, source, backing.source_bytes, origin)
@@ -1189,7 +1221,7 @@ bool FindGameNativeBackingForSource(const void* sourceProbe, std::size_t sourceP
     if (!sourceProbe || !sourceProbeBytes) return false;
     auto& state = State(); std::lock_guard lock(state.mutex);
     const auto probe = reinterpret_cast<std::uintptr_t>(sourceProbe);
-    auto owner = Containing(state.records, probe, sourceProbeBytes);
+    auto owner = Containing(state, probe, sourceProbeBytes);
     if (owner == state.records.end()) return false;
     ValidateMemoryExtent(owner->second, probe, sourceProbeBytes);
     GameNativeBackingSourceSpan candidate{};
@@ -1198,7 +1230,7 @@ bool FindGameNativeBackingForSource(const void* sourceProbe, std::size_t sourceP
         const auto& backing = entry.second;
         if (!Contains(entry.first, backing.source_bytes, probe, sourceProbeBytes)) continue;
         ByteSpan origin{};
-        if (Containing(state.records, entry.first, backing.source_bytes) != owner
+        if (Containing(state, entry.first, backing.source_bytes) != owner
             || !Completed(owner->second, entry.first, backing.source_bytes, origin)
             || origin.logical_tag != backing.logical_tag) return false;
         ValidateMemoryExtent(owner->second, entry.first, backing.source_bytes);
@@ -1215,7 +1247,7 @@ std::uint32_t ReadGameChunkWord(const void* header, unsigned word)
     if (word > 1) throw std::invalid_argument("Chunk header has exactly two words");
     auto& state = State(); std::lock_guard lock(state.mutex);
     const auto address = reinterpret_cast<std::uintptr_t>(header);
-    auto owner = Containing(state.records, address, 8);
+    auto owner = Containing(state, address, 8);
     if (owner == state.records.end()) throw std::invalid_argument("Chunk has no live source allocation");
     ValidateMemoryExtent(owner->second,address,8);
     auto span = owner->second.byte_spans.upper_bound(address);
@@ -1229,7 +1261,7 @@ std::uint32_t ReadGameChunkWord(const void* header, unsigned word)
     const auto extent = std::size_t(size) + 8;
     ValidateMemoryExtent(owner->second,address,extent);
     ByteSpan origin{};
-    if (Containing(state.records, address, extent) != owner
+    if (Containing(state, address, extent) != owner
         || !Completed(owner->second, address, extent, origin))
         throw std::invalid_argument("Authored chunk leaves completed logical source bytes");
     const auto bits = (id >> 24) & 15;
@@ -1245,7 +1277,7 @@ GameHeapMetadataReservation::GameHeapMetadataReservation(const void* source,std:
         throw std::invalid_argument("MEM metadata requires a real positive source region");
     auto& state=State();std::lock_guard lock(state.mutex);
     const auto address=reinterpret_cast<std::uintptr_t>(source);
-    auto parent=Containing(state.records,address,sourceBytes);
+    auto parent=Containing(state,address,sourceBytes);
     if(parent==state.records.end())throw std::invalid_argument("MEM region has no live original allocation");
     void* storage=ChargedNativeMetadataAllocate(sizeof(PendingHeapMetadata));
     try {pending_=new(storage) PendingHeapMetadata(parent,address,sourceBytes,nativeBytes);}
@@ -1267,7 +1299,7 @@ void GameHeapMetadataReservation::Commit(const void* sourceOwner) {
     auto parent=state.records.find(token.allocation);
     const auto& h=token.record.mapped();
     if(parent==state.records.end() || parent->second.incarnation!=token.incarnation
-        || Containing(state.records,h.source,h.source_bytes)!=parent)
+        || Containing(state,h.source,h.source_bytes)!=parent)
         throw std::invalid_argument("MEM metadata source was retired or reused");
     for(const auto base:state.heap_owners) {
         const auto a=state.records.find(base);
@@ -1360,7 +1392,7 @@ GameMemoryStorageReservation::GameMemoryStorageReservation(const void* sourceOwn
     auto& state=State();std::lock_guard lock(state.mutex);
     auto projected=HeapOwner(state,sourceOwner);
     auto parent=projected.allocation!=state.records.end()?projected.allocation:
-        Containing(state.records,reinterpret_cast<std::uintptr_t>(sourceOwner),1);
+        Containing(state,reinterpret_cast<std::uintptr_t>(sourceOwner),1);
     if(parent==state.records.end())throw std::invalid_argument("MEM heap has no live original backing allocation");
     if(!state.next_memory_incarnation)throw std::overflow_error("MEM storage incarnation exhausted");
     void* storage=ChargedNativeMetadataAllocate(sizeof(PendingMemoryStorage));
@@ -1378,7 +1410,7 @@ void GameMemoryStorageReservation::Commit(void* pointer) {
     auto& state=State();std::lock_guard lock(state.mutex);
     auto parent=state.records.find(token.allocation);
     if(parent==state.records.end() || parent->second.incarnation!=token.incarnation
-        || Containing(state.records,address,bytes?bytes:1)!=parent)
+        || Containing(state,address,bytes?bytes:1)!=parent)
         throw std::invalid_argument("MEM allocation left its genuine source heap backing");
     for(const auto& [base,span]:parent->second.memory_storage)
         if(base==address || Overlaps(base,span.bytes,address,bytes))
@@ -1397,13 +1429,13 @@ void GameMemoryStorageReservation::Commit(void* pointer) {
 bool FindGameMemoryStorage(const void* pointer,std::size_t bytes,GameMemoryStorageSpan& result) {
     result={};if(!bytes)return false;
     auto& state=State();std::lock_guard lock(state.mutex);const auto address=reinterpret_cast<std::uintptr_t>(pointer);
-    auto parent=Containing(state.records,address,bytes);if(parent==state.records.end())return false;
+    auto parent=Containing(state,address,bytes);if(parent==state.records.end())return false;
     auto child=ContainingMemory(parent->second,address,bytes);if(child==parent->second.memory_storage.end())return false;
     result={reinterpret_cast<const void*>(child->first),child->second.bytes,child->second.owner,Describe(parent),child->second.incarnation};return true;
 }
 void RetireGameMemoryStorage(const void* sourceOwner,const void* pointer) {
     auto& state=State();std::lock_guard lock(state.mutex);const auto address=reinterpret_cast<std::uintptr_t>(pointer);
-    auto parent=Containing(state.records,address,1);
+    auto parent=Containing(state,address,1);
     if(parent==state.records.end())throw std::invalid_argument("MEM free lost its actual original backing");
     auto child=parent->second.memory_storage.find(address);
     if(child==parent->second.memory_storage.end() || child->second.owner!=sourceOwner)
@@ -1447,7 +1479,7 @@ void GameGraphicsStorageReservation::Commit(void* pointer)
     const auto address = reinterpret_cast<std::uintptr_t>(pointer);
     const auto bytes = pending.record.mapped().bytes;
     auto& state = State(); std::lock_guard lock(state.mutex);
-    auto owner = Containing(state.records, address, bytes);
+    auto owner = Containing(state, address, bytes);
     if (owner == state.records.end()) throw std::invalid_argument("Graphics storage has no real allocation owner");
     ValidateMemoryExtent(owner->second,address,bytes);
     // Every span passed this check when inserted and a rewind only flags
@@ -1493,7 +1525,7 @@ void RetireGraphicsRange(void* pending_, const void* pointer, std::size_t bytes,
     if (!bytes) return;
     const auto address = reinterpret_cast<std::uintptr_t>(pointer);
     auto& state = State(); std::lock_guard lock(state.mutex);
-    auto owner = Containing(state.records, address, bytes);
+    auto owner = Containing(state, address, bytes);
     if (owner == state.records.end()) throw std::invalid_argument("Graphics rewind has no real allocation backing");
     ValidateMemoryExtent(owner->second,address,bytes);
     auto& spans = owner->second.graphics_storage;
@@ -1528,7 +1560,7 @@ bool FindGameGraphicsStorage(const void* pointer, std::size_t bytes, GameGraphic
     if (!bytes) return false;
     auto& state = State(); std::lock_guard lock(state.mutex);
     const auto address = reinterpret_cast<std::uintptr_t>(pointer);
-    auto owner = Containing(state.records, address, bytes);
+    auto owner = Containing(state, address, bytes);
     if (owner == state.records.end()) return false;
     auto graphics = ContainingGraphics(owner->second, address, bytes);
     if (graphics == owner->second.graphics_storage.end()) return false;
@@ -1543,7 +1575,7 @@ void PublishGameGraphicsNativeBytes(const void* base, const void* writtenEnd)
     const auto count = end - address;
     if (!count) return;
     auto& state = State(); std::lock_guard lock(state.mutex);
-    auto owner = Containing(state.records, address, count);
+    auto owner = Containing(state, address, count);
     if (owner == state.records.end()) throw std::invalid_argument("Native stream has no real allocation backing");
     ValidateMemoryExtent(owner->second,address,count);
     auto graphics = owner->second.graphics_storage.find(address);
@@ -1591,7 +1623,7 @@ void RegisterGameGraphicsArray(const void* pointer, std::size_t bytes)
     if (!bytes) return;
     const auto address = reinterpret_cast<std::uintptr_t>(pointer);
     auto& state = State(); std::lock_guard lock(state.mutex);
-    auto owner = Containing(state.records, address, bytes);
+    auto owner = Containing(state, address, bytes);
     if (owner == state.records.end()) throw std::invalid_argument("Vertex stream has no real allocation owner");
     ValidateMemoryExtent(owner->second, address, bytes);
     auto graphics = ContainingGraphics(owner->second, address, bytes);
@@ -1633,7 +1665,7 @@ GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer)
 {
     const auto address = reinterpret_cast<std::uintptr_t>(pointer);
     auto& state = State(); std::lock_guard lock(state.mutex);
-    auto owner = Containing(state.records, address, 1);
+    auto owner = Containing(state, address, 1);
     if (owner == state.records.end()) throw std::invalid_argument("GX array has no real allocation backing");
     auto graphics = ContainingGraphics(owner->second, address, 1);
     if (graphics == owner->second.graphics_storage.end())
@@ -1671,7 +1703,7 @@ GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer)
         // asset bounds, even if the graphics address/incarnation is unchanged.
         if (arrayBytes && arrayBytes < bytes) bytes = arrayBytes;
     }
-    if (Containing(state.records, address, bytes) != owner)
+    if (Containing(state, address, bytes) != owner)
         throw std::invalid_argument("GX array crosses a live nested allocation");
     ValidateMemoryExtent(owner->second,address,bytes);
     ByteSpan origin{};
@@ -1732,6 +1764,7 @@ void FinishGameAllocationFree(const void* pointer)
                 && !allocation.device.data && !state.heap_owners.count(address))
             {
                 state.journal.push_back({address, state.records.extract(found)});
+                state.InvalidateRecordCache();
             }
             else
             {
@@ -1810,6 +1843,7 @@ std::size_t UndoJournal(Registry& state, std::size_t position, bool (*keep)(std:
         {
             if (!state.records.insert(std::move(undo.removed)).inserted)
                 throw std::logic_error("Rolled back free overlaps a live allocation");
+            state.InvalidateRecordCache();
         }
         else
         {
