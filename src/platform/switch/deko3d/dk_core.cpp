@@ -278,7 +278,7 @@ void Core::BeginFrameSlot() {
                 uint32_t maxW = 0;
                 uint32_t maxH = 0;
             } s_gpuProf;
-            armDCacheInvalidate(slot.profCpu, slot.profSpanCount * 2u * sizeof(uint64_t));
+            armDCacheFlush(slot.profCpu, slot.profSpanCount * 2u * sizeof(uint64_t));
             for (uint32_t i = 0; i < slot.profSpanCount; ++i) {
                 const uint64_t t0 = slot.profCpu[i * 2u];
                 const uint64_t t1 = slot.profCpu[i * 2u + 1u];
