@@ -23,6 +23,10 @@ namespace {
 constexpr uint32_t kBlobMagic = 0x43534B44u; // 'DKSC'
 constexpr uint32_t kBlobVersion = 1u;
 
+std::mutex g_wgslDebugMutex;
+std::unordered_map<uint64_t, std::string> g_wgslByHash;
+std::unordered_set<uint64_t> g_dumpedWgsl;
+
 uint64_t Fnv1a64(const void* data, size_t len, uint64_t seed = 14695981039346656037ull) noexcept {
     const auto* bytes = static_cast<const uint8_t*>(data);
     uint64_t h = seed;
@@ -390,6 +394,12 @@ bool ShaderCompiler::CompileUncached(const std::string& wgsl, const std::string&
 
 bool ShaderCompiler::CompileOrGet(const std::string& wgsl, uint64_t wgslHash, const std::string& entryPoint,
                                   DkStage stage, CompiledStage& outStage) {
+    {
+        std::lock_guard<std::mutex> lock(g_wgslDebugMutex);
+        if (g_wgslByHash.find(wgslHash) == g_wgslByHash.end()) {
+            g_wgslByHash.emplace(wgslHash, wgsl);
+        }
+    }
     const std::string key = MakeCacheKey(wgslHash, entryPoint, stage);
 
     {
@@ -428,6 +438,7 @@ bool ShaderCompiler::CompileOrGet(const std::string& wgsl, uint64_t wgslHash, co
 
     CompiledStage compiled;
     compiled.reflection = std::move(refl);
+    compiled.wgslHash = wgslHash;
     compiled.valid = m_core->UploadShader(dksh, compiled.shader, key.c_str());
     if (!compiled.valid) return false;
 
@@ -437,6 +448,20 @@ bool ShaderCompiler::CompileOrGet(const std::string& wgsl, uint64_t wgslHash, co
         outStage = it->second;
     }
     return true;
+}
+
+void DumpSlowShaderWgsl(uint64_t hash) {
+    std::string src;
+    {
+        std::lock_guard<std::mutex> lock(g_wgslDebugMutex);
+        if (!g_dumpedWgsl.insert(hash).second) return;
+        auto it = g_wgslByHash.find(hash);
+        if (it == g_wgslByHash.end()) return;
+        src = it->second;
+    }
+    const size_t n = std::min<size_t>(src.size(), 2500);
+    std::fprintf(stderr, "[dk-slow-wgsl] hash=%016llx len=%zu:\n%.*s\n",
+                 static_cast<unsigned long long>(hash), src.size(), static_cast<int>(n), src.data());
 }
 
 }  // namespace mscharged::dk

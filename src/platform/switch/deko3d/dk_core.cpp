@@ -1,4 +1,5 @@
 #include "dk_core.hpp"
+#include "dk_shader.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -301,6 +302,7 @@ void Core::BeginFrameSlot() {
                         std::fprintf(stderr, "[dk-slow-draw] #%u(%ux%u) count=%u fs=%016llx gpu=%.2fms\n",
                                      sp.h, sp.w, sp.samples, sp.draws,
                                      static_cast<unsigned long long>(sp.fsHash), dt / 1e6);
+                        DumpSlowShaderWgsl(sp.fsHash);
                         printedSlow = true;
                     }
                     continue;

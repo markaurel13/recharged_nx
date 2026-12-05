@@ -45,8 +45,11 @@ struct StageReflection {
 struct CompiledStage {
     DkShader shader{};
     StageReflection reflection{};
+    uint64_t wgslHash = 0;
     bool valid = false;
 };
+
+void DumpSlowShaderWgsl(uint64_t hash);
 
 using CacheLoadFn = size_t (*)(const void* key, size_t keySize, void* value, size_t valueSize, void* userdata);
 using CacheStoreFn = void (*)(const void* key, size_t keySize, const void* value, size_t valueSize, void* userdata);

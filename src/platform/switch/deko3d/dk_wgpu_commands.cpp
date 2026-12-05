@@ -302,6 +302,38 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
         return true;
     };
 
+    auto beginSlowDraw = [&](uint32_t count) -> int32_t {
+        if (!profileSlowDraws || slot.profSpanCount >= FrameSlot::kMaxProfSpans) return -1;
+        const int32_t sdIdx = static_cast<int32_t>(slot.profSpanCount++);
+        ProfSpan& sd = slot.profSpans[sdIdx];
+        sd.kind = ProfKind::SlowDraw;
+        sd.w = static_cast<uint16_t>(targetW);
+        sd.h = static_cast<uint16_t>(drawSeq);
+        uint16_t maxAniso = 1;
+        if (curPipe->hasFragment) {
+            for (const auto& t : curPipe->fs.reflection.samplers) {
+                if (!t.isDummySampler && t.sampGroup < 4 && bindGroups[t.sampGroup]) {
+                    const auto* sr = bindGroups[t.sampGroup]->Find(t.sampBinding);
+                    if (sr && sr->sampler) {
+                        maxAniso = std::max<uint16_t>(maxAniso, static_cast<uint16_t>(sr->sampler->dkSampler.maxAnisotropy));
+                    }
+                }
+            }
+        }
+        sd.samples = maxAniso;
+        sd.draws = count;
+        sd.fsHash = curPipe->hasFragment ? curPipe->fs.wgslHash : curPipe->vs.wgslHash;
+        dkCmdBufReportCounter(cmdBuf, DkCounter_Timestamp,
+                              slot.profGpu + static_cast<uint64_t>(sdIdx) * 32u);
+        return sdIdx;
+    };
+    auto endSlowDraw = [&](int32_t sdIdx) {
+        if (sdIdx >= 0) {
+            dkCmdBufReportCounter(cmdBuf, DkCounter_Timestamp,
+                                  slot.profGpu + static_cast<uint64_t>(sdIdx) * 32u + 16u);
+        }
+    };
+
     uint32_t passDraws = 0;
     for (const auto& cmd : pass.cmds) {
         if (cmd.kind == RecordedPassCmd::Kind::Draw || cmd.kind == RecordedPassCmd::Kind::DrawIndexed ||
@@ -377,52 +409,18 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
         case RecordedPassCmd::Kind::Draw:
             ++g_dkCpuProf.draws;
             if (flushDrawState()) {
-                int32_t sdIdx = -1;
-                if (profileSlowDraws && slot.profSpanCount < FrameSlot::kMaxProfSpans) {
-                    sdIdx = static_cast<int32_t>(slot.profSpanCount++);
-                    ProfSpan& sd = slot.profSpans[sdIdx];
-                    sd.kind = ProfKind::SlowDraw;
-                    sd.w = static_cast<uint16_t>(targetW);
-                    sd.h = static_cast<uint16_t>(drawSeq);
-                    sd.samples = 0;
-                    sd.draws = cmd.u[0];
-                    sd.fsHash = (static_cast<uint64_t>(curPipe->vtxAttribs.size()) << 32) |
-                                (static_cast<uint64_t>(curPipe->hasFragment ? curPipe->fs.reflection.samplers.size() : 0) << 16) |
-                                static_cast<uint64_t>(curPipe->hasFragment ? curPipe->fs.reflection.ubos.size() : 0);
-                    dkCmdBufReportCounter(cmdBuf, DkCounter_Timestamp,
-                                          slot.profGpu + static_cast<uint64_t>(sdIdx) * 32u);
-                }
+                const int32_t sdIdx = beginSlowDraw(cmd.u[0]);
                 dkCmdBufDraw(cmdBuf, curPipe->primitive, cmd.u[0], cmd.u[1], cmd.u[2], cmd.u[3]);
-                if (sdIdx >= 0) {
-                    dkCmdBufReportCounter(cmdBuf, DkCounter_Timestamp,
-                                          slot.profGpu + static_cast<uint64_t>(sdIdx) * 32u + 16u);
-                }
+                endSlowDraw(sdIdx);
             }
             ++drawSeq;
             break;
         case RecordedPassCmd::Kind::DrawIndexed:
             ++g_dkCpuProf.draws;
             if (flushDrawState() && idxBuf && !idxBuf->destroyed) {
-                int32_t sdIdx = -1;
-                if (profileSlowDraws && slot.profSpanCount < FrameSlot::kMaxProfSpans) {
-                    sdIdx = static_cast<int32_t>(slot.profSpanCount++);
-                    ProfSpan& sd = slot.profSpans[sdIdx];
-                    sd.kind = ProfKind::SlowDraw;
-                    sd.w = static_cast<uint16_t>(targetW);
-                    sd.h = static_cast<uint16_t>(drawSeq);
-                    sd.samples = 1;
-                    sd.draws = cmd.u[0];
-                    sd.fsHash = (static_cast<uint64_t>(curPipe->vtxAttribs.size()) << 32) |
-                                (static_cast<uint64_t>(curPipe->hasFragment ? curPipe->fs.reflection.samplers.size() : 0) << 16) |
-                                static_cast<uint64_t>(curPipe->hasFragment ? curPipe->fs.reflection.ubos.size() : 0);
-                    dkCmdBufReportCounter(cmdBuf, DkCounter_Timestamp,
-                                          slot.profGpu + static_cast<uint64_t>(sdIdx) * 32u);
-                }
+                const int32_t sdIdx = beginSlowDraw(cmd.u[0]);
                 dkCmdBufDrawIndexed(cmdBuf, curPipe->primitive, cmd.u[0], cmd.u[1], cmd.u[2], cmd.i0, cmd.u[3]);
-                if (sdIdx >= 0) {
-                    dkCmdBufReportCounter(cmdBuf, DkCounter_Timestamp,
-                                          slot.profGpu + static_cast<uint64_t>(sdIdx) * 32u + 16u);
-                }
+                endSlowDraw(sdIdx);
             }
             ++drawSeq;
             break;
