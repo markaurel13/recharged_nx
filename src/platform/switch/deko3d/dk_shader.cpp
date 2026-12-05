@@ -459,9 +459,11 @@ void DumpSlowShaderWgsl(uint64_t hash) {
         if (it == g_wgslByHash.end()) return;
         src = it->second;
     }
-    const size_t n = std::min<size_t>(src.size(), 2500);
-    std::fprintf(stderr, "[dk-slow-wgsl] hash=%016llx len=%zu:\n%.*s\n",
-                 static_cast<unsigned long long>(hash), src.size(), static_cast<int>(n), src.data());
+    const size_t fragPos = src.find("@fragment");
+    const size_t start = (fragPos != std::string::npos) ? fragPos : (src.size() > 2500 ? src.size() - 2500 : 0);
+    const size_t n = std::min<size_t>(src.size() - start, 3500);
+    std::fprintf(stderr, "[dk-slow-wgsl] hash=%016llx len=%zu off=%zu:\n%.*s\n",
+                 static_cast<unsigned long long>(hash), src.size(), start, static_cast<int>(n), src.data() + start);
 }
 
 }  // namespace mscharged::dk
