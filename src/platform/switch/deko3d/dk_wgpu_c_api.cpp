@@ -22,6 +22,18 @@ using namespace mscharged::dk;
 
 namespace {
 
+struct DkPerfAccum {
+    std::chrono::steady_clock::time_point winStart = std::chrono::steady_clock::now();
+    uint64_t acqUs = 0;
+    uint64_t subUs = 0;
+    uint64_t wbufUs = 0;
+    uint64_t wtexUs = 0;
+    uint64_t presUs = 0;
+    uint64_t waitUs = 0;
+    uint32_t frames = 0;
+};
+DkPerfAccum g_dkPerf;
+
 const WGPUChainedStruct* FindChain(const WGPUChainedStruct* chain, WGPUSType sType) noexcept {
     while (chain) {
         if (chain->sType == sType) return chain;
@@ -610,19 +622,6 @@ void wgpuQueueRelease(WGPUQueue queue) {
     if (queue) reinterpret_cast<DkWgpuQueue*>(queue)->Release();
 }
 void wgpuQueueSetLabel(WGPUQueue, WGPUStringView) {}
-namespace {
-struct DkPerfAccum {
-    std::chrono::steady_clock::time_point winStart = std::chrono::steady_clock::now();
-    uint64_t acqUs = 0;
-    uint64_t subUs = 0;
-    uint64_t wbufUs = 0;
-    uint64_t wtexUs = 0;
-    uint64_t presUs = 0;
-    uint64_t waitUs = 0;
-    uint32_t frames = 0;
-};
-DkPerfAccum g_dkPerf;
-}  // namespace
 
 void wgpuQueueSubmit(WGPUQueue queue, size_t commandCount, WGPUCommandBuffer const* commands) {
     if (!queue) return;
