@@ -105,10 +105,11 @@ void RecordPc(PcBucket* table, int cap, u64 addr) noexcept
 void DumpTopPcs(const char* tag, PcBucket* table, int cap, u32 total, u64 base, u64 ref) noexcept
 {
     if (total == 0) return;
-    std::fprintf(stderr, "[%s] base=0x%llx ref=0x%llx total=%u", tag,
-                 static_cast<unsigned long long>(base),
-                 static_cast<unsigned long long>(ref), total);
-    for (int k = 0; k < 12; ++k)
+    char buf[1024];
+    int n = std::snprintf(buf, sizeof(buf), "[%s] base=0x%llx ref=0x%llx total=%u", tag,
+                          static_cast<unsigned long long>(base),
+                          static_cast<unsigned long long>(ref), total);
+    for (int k = 0; k < 12 && n > 0 && n < static_cast<int>(sizeof(buf)) - 32; ++k)
     {
         int best = -1;
         for (int i = 0; i < cap && table[i].addr != 0; ++i)
@@ -117,11 +118,17 @@ void DumpTopPcs(const char* tag, PcBucket* table, int cap, u32 total, u64 base, 
         }
         if (best < 0 || table[best].hits == 0) break;
         const u64 off = table[best].addr >= base ? (table[best].addr - base) : table[best].addr;
-        std::fprintf(stderr, " 0x%llx:%u", static_cast<unsigned long long>(off), table[best].hits);
+        n += std::snprintf(buf + n, sizeof(buf) - static_cast<std::size_t>(n),
+                           " 0x%llx:%u", static_cast<unsigned long long>(off), table[best].hits);
         table[best].hits = 0;
     }
-    std::fprintf(stderr, "\n");
+    std::fprintf(stderr, "%s\n", buf);
     std::memset(table, 0, sizeof(PcBucket) * static_cast<std::size_t>(cap));
+}
+
+bool InRange(u64 addr, u64 start, u64 size) noexcept
+{
+    return addr >= start && addr < start + size;
 }
 
 void SamplerLoop() noexcept
@@ -133,10 +140,40 @@ void SamplerLoop() noexcept
     u32 pageinfo = 0;
     u64 base = ref;
     if (R_SUCCEEDED(svcQueryMemory(&mem, &pageinfo, ref))) base = mem.addr;
+    const u64 fnWaitKey = reinterpret_cast<u64>(&svcWaitProcessWideKeyAtomic);
+    const u64 fnSleep = reinterpret_cast<u64>(&svcSleepThread);
+    const u64 fnSync = reinterpret_cast<u64>(&svcSendSyncRequest);
+    const u64 fnArbLock = reinterpret_cast<u64>(&svcArbitrateLock);
+    const u64 fnMutexLock = reinterpret_cast<u64>(&mutexLock);
+    const u64 fnMemmove = reinterpret_cast<u64>(static_cast<void* (*)(void*, const void*, std::size_t)>(&std::memmove));
+    const u64 fnMemcpy = reinterpret_cast<u64>(static_cast<void* (*)(void*, const void*, std::size_t)>(&std::memcpy));
+
+    auto recordSample = [&](const ThreadContext& ctx, PcBucket* all, PcBucket* act, PcBucket* lr,
+                            u32& totalAll, u32& totalAct, u32& totalLr) noexcept {
+        constexpr int kCap = 2048;
+        const u64 pc = ctx.pc.x & ~3ULL;
+        const u64 caller = ctx.lr & ~3ULL;
+        RecordPc(all, kCap, pc);
+        ++totalAll;
+        if (!InRange(pc, fnWaitKey, 0x20) && !InRange(pc, fnSleep, 0x20))
+        {
+            RecordPc(act, kCap, pc);
+            ++totalAct;
+            if (InRange(pc, fnSync, 0x20) || InRange(pc, fnArbLock, 0x20) ||
+                InRange(pc, fnMutexLock, 0x80) || InRange(pc, fnMemmove, 0x400) ||
+                InRange(pc, fnMemcpy, 0x400))
+            {
+                RecordPc(lr, kCap, caller);
+                ++totalLr;
+            }
+        }
+    };
+
     constexpr int kCap = 2048;
-    static PcBucket mainPc[kCap]{};
-    static PcBucket fifoPc[kCap]{};
-    u32 mainTotal = 0, fifoTotal = 0;
+    static PcBucket mainPc[kCap]{}, mainAct[kCap]{}, mainLr[kCap]{};
+    static PcBucket fifoPc[kCap]{}, fifoAct[kCap]{}, fifoLr[kCap]{};
+    u32 mainTotal = 0, mainActTotal = 0, mainLrTotal = 0;
+    u32 fifoTotal = 0, fifoActTotal = 0, fifoLrTotal = 0;
     Handle fifoHandle = INVALID_HANDLE;
     while (!g_sampler_stop.load(std::memory_order_acquire))
     {
@@ -147,10 +184,7 @@ void SamplerLoop() noexcept
             {
                 ThreadContext ctx{};
                 if (R_SUCCEEDED(svcGetThreadContext3(&ctx, g_main_thread)))
-                {
-                    RecordPc(mainPc, kCap, ctx.pc.x & ~3ULL);
-                    ++mainTotal;
-                }
+                    recordSample(ctx, mainPc, mainAct, mainLr, mainTotal, mainActTotal, mainLrTotal);
                 svcSetThreadActivity(g_main_thread, ThreadActivity_Runnable);
             }
         }
@@ -174,18 +208,20 @@ void SamplerLoop() noexcept
             {
                 ThreadContext ctx{};
                 if (R_SUCCEEDED(svcGetThreadContext3(&ctx, fifoHandle)))
-                {
-                    RecordPc(fifoPc, kCap, ctx.pc.x & ~3ULL);
-                    ++fifoTotal;
-                }
+                    recordSample(ctx, fifoPc, fifoAct, fifoLr, fifoTotal, fifoActTotal, fifoLrTotal);
                 svcSetThreadActivity(fifoHandle, ThreadActivity_Runnable);
             }
         }
         if (mainTotal >= 2500)
         {
             DumpTopPcs("pc-main", mainPc, kCap, mainTotal, base, ref);
+            DumpTopPcs("pc-main-act", mainAct, kCap, mainActTotal, base, ref);
+            DumpTopPcs("pc-main-lr", mainLr, kCap, mainLrTotal, base, ref);
             DumpTopPcs("pc-fifo", fifoPc, kCap, fifoTotal, base, ref);
-            mainTotal = fifoTotal = 0;
+            DumpTopPcs("pc-fifo-act", fifoAct, kCap, fifoActTotal, base, ref);
+            DumpTopPcs("pc-fifo-lr", fifoLr, kCap, fifoLrTotal, base, ref);
+            mainTotal = mainActTotal = mainLrTotal = 0;
+            fifoTotal = fifoActTotal = fifoLrTotal = 0;
         }
     }
 }

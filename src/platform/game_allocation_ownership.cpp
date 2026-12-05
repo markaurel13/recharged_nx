@@ -223,7 +223,7 @@ struct Registry
     // owning record, so a freed range only needs checking against these.
     HeapOwners heap_owners;
     std::uint64_t next_incarnation = 1;
-    std::uint64_t next_graphics_incarnation = 1;
+    std::atomic<std::uint64_t> next_graphics_incarnation{1};
     std::uint64_t next_memory_incarnation = 1;
     bool checkpoint = false;
     CheckpointJournal journal;
@@ -316,7 +316,8 @@ bool Overlaps(std::uintptr_t a, std::size_t n, std::uintptr_t b, std::size_t m)
 Records::iterator Containing(Records& records, std::uintptr_t address, std::size_t count)
 {
     if (!count) return records.end();
-    auto candidate = records.upper_bound(address);
+    auto upper = records.upper_bound(address);
+    auto candidate = upper;
     while (candidate != records.begin())
     {
         --candidate;
@@ -325,8 +326,7 @@ Records::iterator Containing(Records& records, std::uintptr_t address, std::size
         if (!Contains(candidate->first, candidate->second.bytes, address, 1)) continue;
         if (!Contains(candidate->first, candidate->second.bytes, address, count))
             throw std::invalid_argument("Byte span leaves its actual source allocation");
-        auto child = records.upper_bound(address);
-        if (child != records.end() && child->first - address < count)
+        if (upper != records.end() && upper->first - address < count)
             throw std::invalid_argument("Byte span crosses a live nested allocation");
         return candidate;
     }
@@ -1427,12 +1427,8 @@ GameGraphicsStorageReservation::GameGraphicsStorageReservation(std::size_t bytes
 {
     if (!bytes) return;
     auto& state = State();
-    std::uint64_t incarnation;
-    {
-        std::lock_guard lock(state.mutex);
-        if (!state.next_graphics_incarnation) throw std::overflow_error("Graphics storage incarnation exhausted");
-        incarnation = state.next_graphics_incarnation++;
-    }
+    const std::uint64_t incarnation = state.next_graphics_incarnation.fetch_add(1, std::memory_order_relaxed);
+    if (!incarnation) throw std::overflow_error("Graphics storage incarnation exhausted");
     void* storage = ChargedNativeMetadataAllocate(sizeof(PendingGraphicsStorage));
     try { pending_ = new (storage) PendingGraphicsStorage(bytes, incarnation); }
     catch (...) { ChargedNativeMetadataRelease(storage); throw; }

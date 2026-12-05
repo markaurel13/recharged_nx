@@ -184,9 +184,25 @@ void ConvertFields(NativeDSPMemoryEncoding encoding,unsigned char* native,std::s
     }
     switch (encoding) {
     case NativeDSPMemoryEncoding::NativeU16:
+        if ((wire&1)==0 && (bytes&1)==0) {
+            unsigned char* to=Write ? native+wire : device;
+            const unsigned char* from=Write ? device : native+wire;
+            for (std::size_t k=0;k<bytes;k+=2) {
+                std::uint16_t v;std::memcpy(&v,from+k,2);v=__builtin_bswap16(v);std::memcpy(to+k,&v,2);
+            }
+            return;
+        }
         for (std::size_t i=0;i<bytes;++i) move(i,(wire+i)^std::size_t(1));
         return;
     case NativeDSPMemoryEncoding::NativeU32:
+        if ((wire&3)==0 && (bytes&3)==0) {
+            unsigned char* to=Write ? native+wire : device;
+            const unsigned char* from=Write ? device : native+wire;
+            for (std::size_t k=0;k<bytes;k+=4) {
+                std::uint32_t v;std::memcpy(&v,from+k,4);v=__builtin_bswap32(v);std::memcpy(to+k,&v,4);
+            }
+            return;
+        }
         for (std::size_t i=0;i<bytes;++i) move(i,(wire+i)^std::size_t(3));
         return;
     case NativeDSPMemoryEncoding::AXParameterBlocks:
