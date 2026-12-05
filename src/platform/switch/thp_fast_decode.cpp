@@ -375,7 +375,7 @@ inline void Aan1D4(float32x4_t x0, float32x4_t x1, float32x4_t x2, float32x4_t x
     const float32x4_t dif04 = vsubq_f32(x0, x4);
     const float32x4_t sum26 = vaddq_f32(x2, x6);
     const float32x4_t dif26 = vsubq_f32(x2, x6);
-    const float32x4_t rot = vfmsq_f32(vnegq_f32(sum26), dif26, vSqrt2);
+    const float32x4_t rot = vfmaq_f32(vnegq_f32(sum26), dif26, vSqrt2);
 
     const float32x4_t e0 = vaddq_f32(sum04, sum26);
     const float32x4_t e1 = vaddq_f32(dif04, rot);
