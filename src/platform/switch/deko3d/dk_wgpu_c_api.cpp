@@ -372,7 +372,11 @@ void wgpuInstanceProcessEvents(WGPUInstance instance) {
 WGPUWaitStatus wgpuInstanceWaitAny(WGPUInstance instance, size_t futureCount, WGPUFutureWaitInfo* futures,
                                    uint64_t timeoutNS) {
     if (!instance) return WGPUWaitStatus_Error;
-    return reinterpret_cast<DkInstance*>(instance)->WaitAny(futureCount, futures, timeoutNS);
+    const auto t0 = std::chrono::steady_clock::now();
+    const WGPUWaitStatus st = reinterpret_cast<DkInstance*>(instance)->WaitAny(futureCount, futures, timeoutNS);
+    g_dkPerf.waitUs += static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
+    return st;
 }
 
 WGPUFuture wgpuInstanceRequestAdapter(WGPUInstance instance, WGPURequestAdapterOptions const*,
@@ -614,6 +618,7 @@ struct DkPerfAccum {
     uint64_t wbufUs = 0;
     uint64_t wtexUs = 0;
     uint64_t presUs = 0;
+    uint64_t waitUs = 0;
     uint32_t frames = 0;
 };
 DkPerfAccum g_dkPerf;
@@ -780,11 +785,12 @@ WGPUStatus wgpuSurfacePresent(WGPUSurface surface) {
         const double wbuf = double(g_dkPerf.wbufUs) / 1000.0 / f;
         const double wtex = double(g_dkPerf.wtexUs) / 1000.0 / f;
         const double pres = double(g_dkPerf.presUs) / 1000.0 / f;
+        const double wait = double(g_dkPerf.waitUs) / 1000.0 / f;
         const double frameAvg = totalMs / f;
-        const double other = frameAvg - (acq + sub + wbuf + wtex + pres);
+        const double other = frameAvg - (acq + sub + wbuf + wtex + pres + wait);
         std::fprintf(stderr,
-                     "[deko3d-perf] fps=%.2f frame=%.2fms acq=%.2f sub=%.2f wbuf=%.2f wtex=%.2f pres=%.2f cpu_other=%.2f\n",
-                     fps, frameAvg, acq, sub, wbuf, wtex, pres, other);
+                     "[deko3d-perf] fps=%.2f frame=%.2fms acq=%.2f sub=%.2f wbuf=%.2f wtex=%.2f pres=%.2f wait=%.2f cpu_other=%.2f\n",
+                     fps, frameAvg, acq, sub, wbuf, wtex, pres, wait, other);
         g_dkPerf = DkPerfAccum{};
         g_dkPerf.winStart = t1;
     }
@@ -878,6 +884,7 @@ void wgpuBufferUnmap(WGPUBuffer buffer) {
 WGPUFuture wgpuBufferMapAsync(WGPUBuffer buffer, WGPUMapMode mode, size_t offset, size_t size,
                               WGPUBufferMapCallbackInfo callbackInfo) {
     if (!buffer) return {0};
+    const auto t0 = std::chrono::steady_clock::now();
     auto* buf = reinterpret_cast<DkBuffer*>(buffer);
     auto* dev = buf->device;
     if (dev->activeFrameOpen) {
@@ -907,12 +914,20 @@ WGPUFuture wgpuBufferMapAsync(WGPUBuffer buffer, WGPUMapMode mode, size_t offset
     };
     (void)mode;
 
+    WGPUFuture fut{};
     if (callbackInfo.mode == WGPUCallbackMode_AllowSpontaneous) {
-        if (hasFence) dkFenceWait(&fence, -1);
-        completeMap();
-        return {dev->instance->RegisterImmediateFuture(nullptr)};
+        if (!hasFence || dkFenceWait(&fence, 0) == DkResult_Success) {
+            completeMap();
+            fut = {dev->instance->RegisterImmediateFuture(nullptr)};
+        } else {
+            fut = {dev->instance->RegisterFenceFuture(&fence, hasFence, std::move(completeMap))};
+        }
+    } else {
+        fut = {dev->instance->RegisterFenceFuture(&fence, hasFence, std::move(completeMap))};
     }
-    return {dev->instance->RegisterFenceFuture(&fence, hasFence, std::move(completeMap))};
+    g_dkPerf.waitUs += static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
+    return fut;
 }
 
 // ---- Texture & TextureView ----

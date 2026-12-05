@@ -26,7 +26,8 @@ endif()
 # PC, a working folder without the device name and SDL2's audio thread above the
 # game's pipeline threads (src/platform/switch/nx_init.cpp).
 target_link_options(mscharged PRIVATE -Wl,--wrap=pthread_create -Wl,--wrap=rename -Wl,--wrap=getcwd
-    -Wl,--wrap=SDL_SYS_SetThreadPriority -Wl,--wrap=THPVideoDecode -Wl,--wrap=AuroraTHPVideoDecodeBounded)
+    -Wl,--wrap=SDL_SYS_SetThreadPriority -Wl,--wrap=svcSetThreadCoreMask
+    -Wl,--wrap=THPVideoDecode -Wl,--wrap=AuroraTHPVideoDecodeBounded)
 
 # Beside the program, as on PC: the renderer configurations prepared at start
 # and the overlay's font.

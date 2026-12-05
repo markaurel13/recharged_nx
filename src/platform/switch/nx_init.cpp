@@ -4,14 +4,17 @@
 #include "Game/Task/GameTaskState.h"
 #include "platform/switch/sqlite_vfs.h"
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <new>
 #include <pthread.h>
+#include <string>
 #include <sys/iosupport.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -36,6 +39,116 @@ void SetCpuBoost(bool on)
     g_boosted = on;
     std::fprintf(stderr, "CPU boost: %s\n", on ? "on" : "off");
 }
+
+#include "platform/switch/forwarder_npdm.inc"
+
+std::atomic<int> g_sys_state{0};
+std::atomic<unsigned> g_process_mask{0x7};
+std::atomic<int> g_system_core{-1};
+std::atomic<unsigned> g_strip_mask{0};
+std::mutex g_sys_mutex;
+std::string g_npdm_status = "not checked";
+
+void ReadSystemCore()
+{
+    u64 mask = 0;
+    if (R_FAILED(svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)) || mask == 0)
+        mask = 0x7;
+    mask &= 0xFu;
+    const int top = (__builtin_popcountll(mask) >= 4) ? (63 - __builtin_clzll(mask)) : -1;
+    g_process_mask.store(static_cast<unsigned>(mask), std::memory_order_relaxed);
+    g_system_core.store(top, std::memory_order_relaxed);
+    g_strip_mask.store(top >= 0 ? (1u << top) : 0u, std::memory_order_relaxed);
+    g_sys_state.store(1, std::memory_order_release);
+}
+
+void EnsureSystemCore()
+{
+    if (g_sys_state.load(std::memory_order_acquire) == 0)
+    {
+        std::lock_guard<std::mutex> lock(g_sys_mutex);
+        if (g_sys_state.load(std::memory_order_relaxed) == 0) ReadSystemCore();
+    }
+}
+
+extern "C" int __system_argc;
+extern "C" char** __system_argv;
+
+bool SphairaForwarderOfThisNro(u64 program)
+{
+    if (__system_argc <= 0 || !__system_argv || !__system_argv[0] || !__system_argv[0][0]) return false;
+    const std::string path = __system_argv[0];
+    const std::string rooted = path.rfind("sdmc:", 0) == 0 ? path.substr(5) : path;
+    for (const std::string& p : {std::string("sdmc:") + rooted, rooted})
+    {
+        const std::string hashed = p + p;
+        u64 digest[4] = {};
+        sha256CalculateHash(digest, hashed.data(), hashed.size());
+        const u64 h = digest[0];
+        if (program == (0x0500000000000000ull | (h & 0x00FFFFFFFFFFF000ull)) ||
+            program == (0x0100000000000000ull | (h & 0x00FFFFFFFFFFE000ull)))
+            return true;
+    }
+    return false;
+}
+
+void EnsureForwarderNpdm()
+{
+    u64 program = 0;
+    if (R_FAILED(svcGetInfo(&program, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0)) ||
+        !SphairaForwarderOfThisNro(program))
+    {
+        char text[128];
+        std::snprintf(text, sizeof(text), "not written (running as %016llX)",
+                      static_cast<unsigned long long>(program));
+        g_npdm_status = text;
+        return;
+    }
+    unsigned char npdm[sizeof(kForwarderNpdm)];
+    std::memcpy(npdm, kForwarderNpdm, sizeof(npdm));
+    std::memcpy(npdm + kForwarderNpdmAci0 + 0x10, &program, 8);
+    std::memcpy(npdm + kForwarderNpdmAcid + 0x210, &program, 8);
+    std::memcpy(npdm + kForwarderNpdmAcid + 0x218, &program, 8);
+    char dir[96], path[128];
+    std::snprintf(dir, sizeof(dir), "sdmc:/atmosphere/contents/%016llX/exefs",
+                  static_cast<unsigned long long>(program));
+    std::snprintf(path, sizeof(path), "%s/main.npdm", dir);
+    if (FILE* f = std::fopen(path, "rb"))
+    {
+        unsigned char have[sizeof(npdm) + 1];
+        const std::size_t n = std::fread(have, 1, sizeof(have), f);
+        std::fclose(f);
+        if (n == sizeof(npdm) && std::memcmp(have, npdm, sizeof(npdm)) == 0)
+        {
+            g_npdm_status = std::string("in place: ") + path;
+            return;
+        }
+    }
+    char part[96];
+    for (const char* sub : {"sdmc:/atmosphere", "sdmc:/atmosphere/contents"}) mkdir(sub, 0777);
+    std::snprintf(part, sizeof(part), "sdmc:/atmosphere/contents/%016llX",
+                  static_cast<unsigned long long>(program));
+    mkdir(part, 0777);
+    mkdir(dir, 0777);
+    FILE* f = std::fopen(path, "wb");
+    const bool ok = f && std::fwrite(npdm, 1, sizeof(npdm), f) == sizeof(npdm);
+    if (f) std::fclose(f);
+    g_npdm_status = std::string(ok ? "written (relaunch forwarder for 4 cores): " : "write failed: ") + path;
+}
+}
+
+extern "C" Result __real_svcSetThreadCoreMask(Handle handle, s32 preferred_core, u32 affinity_mask);
+
+extern "C" Result __wrap_svcSetThreadCoreMask(Handle handle, s32 preferred_core, u32 affinity_mask)
+{
+    EnsureSystemCore();
+    const u32 strip = g_strip_mask.load(std::memory_order_relaxed);
+    if (strip != 0 && (affinity_mask & strip) != 0 && (affinity_mask & ~strip) != 0)
+    {
+        affinity_mask &= ~strip;
+        if (preferred_core >= 0 && ((strip >> preferred_core) & 1u) != 0) preferred_core = -1;
+    }
+    return __real_svcSetThreadCoreMask(handle, preferred_core, affinity_mask);
 }
 
 extern "C" void userAppInit(void)
@@ -59,6 +172,19 @@ extern "C" void userAppInit(void)
 
     // HOME > Close asks the game to close, as closing its window does on PC.
     appletLockExit();
+    EnsureSystemCore();
+    if (const u32 strip = g_strip_mask.load(std::memory_order_relaxed))
+    {
+        s32 pref = 0;
+        u64 curMask = 0;
+        if (R_SUCCEEDED(svcGetThreadCoreMask(&pref, &curMask, CUR_THREAD_HANDLE)) &&
+            (curMask & strip) != 0 && (curMask & ~u64(strip)) != 0)
+            svcSetThreadCoreMask(CUR_THREAD_HANDLE, -1, static_cast<u32>(curMask));
+    }
+    EnsureForwarderNpdm();
+    std::fprintf(stderr, "[switch-cores] process cores 0x%X, system core %d; forwarder NPDM %s\n",
+                 g_process_mask.load(std::memory_order_relaxed),
+                 g_system_core.load(std::memory_order_relaxed), g_npdm_status.c_str());
     // Shader compilation is CPU work: run the CPU at its load clock until the
     // graphics are prepared (the GPU idles meanwhile).
     SetCpuBoost(true);
@@ -163,6 +289,15 @@ extern "C" int __real_SDL_SYS_SetThreadPriority(int priority);
 extern "C" int __wrap_SDL_SYS_SetThreadPriority(int priority)
 {
     constexpr int kHigh = 2, kTimeCritical = 3; // SDL2's SDL_ThreadPriority
+    EnsureSystemCore();
+    if (priority == kTimeCritical && g_system_core.load(std::memory_order_relaxed) == 3)
+    {
+        if (R_SUCCEEDED(__real_svcSetThreadCoreMask(CUR_THREAD_HANDLE, 3, 0x8u)))
+        {
+            svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2A);
+            return 0;
+        }
+    }
     return __real_SDL_SYS_SetThreadPriority(priority == kTimeCritical ? kHigh : priority);
 }
 
