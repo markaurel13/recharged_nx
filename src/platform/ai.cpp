@@ -89,7 +89,7 @@ int Frequency(u32 rate) { return rate == AI_SAMPLERATE_32KHZ ? 32000 : 48000; }
 // device pull and one DMA block so a short owner delay is not audible. It also
 // bounds DMA catch-up after a longer host stall.
 #if defined(__SWITCH__)
-constexpr std::uint64_t kDeliveryAllowanceNs = 60000000;
+constexpr std::uint64_t kDeliveryAllowanceNs = 24000000;
 #else
 constexpr std::uint64_t kDeliveryAllowanceNs = 12000000;
 #endif
@@ -587,6 +587,23 @@ bool ServiceNativeAI() {
         if (state.owner != std::this_thread::get_id())
             throw std::logic_error("AI interrupts must be serviced on the initialization/game thread");
         stream = state.stream;
+    }
+    {
+        const int preAvail = stream ? SDL_GetAudioStreamAvailable(stream) : -1;
+        if (preAvail > 0) {
+            std::lock_guard lock(state.mutex);
+            // Switch's SDL2 SWITCHAUDIO drains slightly slower than wall clock
+            // due to 48kHz audren period rounding; keep stream depth bounded
+            // around ~48ms so audio never builds multi-second latency.
+            const int targetBytes = Frequency(state.rate) * 4 * 48 / 1000;
+            if (state.output_started && state.running && preAvail > targetBytes) {
+                const auto excessBytes = static_cast<std::uint64_t>(preAvail - targetBytes);
+                const auto excessNs = (excessBytes / 4) * 1000000000ull / static_cast<std::uint64_t>(Frequency(state.rate));
+                const auto now = SDL_GetTicksNS();
+                const auto maxShift = (now > state.clock_epoch) ? (now - state.clock_epoch) : 0ull;
+                state.clock_epoch += std::min(excessNs, maxShift);
+            }
+        }
     }
     Transfer(state, stream);
     {
