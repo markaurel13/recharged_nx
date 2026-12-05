@@ -44,7 +44,7 @@ void BindStageResources(DkCmdBuf cmdBuf, Core& core, DkStage stage, const StageR
             if (immSize > 0 && immData) {
                 std::memcpy(slice.cpuAddr, immData, std::min<uint32_t>(immSize, 256u));
             }
-            dkCmdBufBindUniformBuffer(cmdBuf, stage, ShaderCompiler::kImmediateUboSlot, slice.gpuAddr, uploadSz);
+            dkCmdBufBindStorageBuffer(cmdBuf, stage, ShaderCompiler::kImmediateSsboSlot, slice.gpuAddr, uploadSz);
         }
     }
 

@@ -14,6 +14,7 @@
 #include <cstring>
 #include <exception>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace mscharged::dk {
 
@@ -262,7 +263,9 @@ bool ShaderCompiler::CompileUncached(const std::string& wgsl, const std::string&
     tint::spirv::writer::Options spvOpts;
     spvOpts.entry_point_name = entryPoint;
     spvOpts.spirv_version = tint::spirv::writer::SpvVersion::kSpv13;
-    spvOpts.extensions.use_uniform_buffers = true;
+    // Decompose uniform buffers into vec4<u32> arrays so every WGSL struct
+    // satisfies GLSL std140 packing rules without enhanced layouts.
+    spvOpts.extensions.use_uniform_buffers = false;
     spvOpts.disable_robustness = true;
     spvOpts.bindings = tint::GenerateBindings(irRes.Get(), entryPoint, false, false, {});
     auto spvRes = tint::spirv::writer::Generate(irRes.Get(), spvOpts);
@@ -272,19 +275,43 @@ bool ShaderCompiler::CompileUncached(const std::string& wgsl, const std::string&
     }
 
     // 2. SPIR-V -> Desktop GLSL 460 + reflection
+    struct DkCompilerGLSL final : public spirv_cross::CompilerGLSL {
+        using spirv_cross::CompilerGLSL::CompilerGLSL;
+        // Tint decomposes var<immediate> into array<u32, N> (std430 stride 4).
+        // uam rejects std430 on uniform blocks, so promote push constants to
+        // readonly SSBOs (std430) at binding kImmediateSsboSlot.
+        std::unordered_set<uint32_t> PromotePushConstantsToReadonlySSBO() {
+            std::unordered_set<uint32_t> pcVars;
+            ir.for_each_typed_id<spirv_cross::SPIRType>([&](uint32_t, spirv_cross::SPIRType& type) {
+                if (type.storage == spv::StorageClassPushConstant) {
+                    type.storage = spv::StorageClassStorageBuffer;
+                }
+            });
+            ir.for_each_typed_id<spirv_cross::SPIRVariable>([&](uint32_t, spirv_cross::SPIRVariable& var) {
+                if (var.storage == spv::StorageClassPushConstant) {
+                    var.storage = spv::StorageClassStorageBuffer;
+                    set_decoration(var.self, spv::DecorationNonWritable);
+                    pcVars.insert(var.self);
+                }
+            });
+            return pcVars;
+        }
+    };
+
     std::string glsl;
     try {
-        spirv_cross::CompilerGLSL compiler(spvRes.Get().spirv);
+        DkCompilerGLSL compiler(spvRes.Get().spirv);
         spirv_cross::CompilerGLSL::Options glslOpts;
         glslOpts.version = 460;
         glslOpts.es = false;
         glslOpts.vulkan_semantics = false;
         glslOpts.separate_shader_objects = true;
-        glslOpts.emit_push_constant_as_uniform_buffer = true;
+        glslOpts.emit_push_constant_as_uniform_buffer = false;
         glslOpts.enable_420pack_extension = true;
         glslOpts.vertex.flip_vert_y = false;
         compiler.set_common_options(glslOpts);
 
+        const auto pcVars = compiler.PromotePushConstantsToReadonlySSBO();
         const uint32_t dummySampId = compiler.build_dummy_sampler_for_combined_images();
         compiler.build_combined_image_samplers();
 
@@ -295,8 +322,8 @@ bool ShaderCompiler::CompileUncached(const std::string& wgsl, const std::string&
         for (const auto& ubo : resources.uniform_buffers) {
             const uint32_t group = compiler.get_decoration(ubo.id, spv::DecorationDescriptorSet);
             const uint32_t binding = compiler.get_decoration(ubo.id, spv::DecorationBinding);
-            if (nextUboSlot >= kImmediateUboSlot) {
-                outError = "Exceeded max UBO bindings (15)";
+            if (nextUboSlot >= DK_NUM_UNIFORM_BUFS) {
+                outError = "Exceeded max UBO bindings (16)";
                 return false;
             }
             const uint32_t dkSlot = nextUboSlot++;
@@ -305,19 +332,18 @@ bool ShaderCompiler::CompileUncached(const std::string& wgsl, const std::string&
             outRefl.ubos.push_back({dkSlot, group, binding});
         }
 
-        if (!resources.push_constant_buffers.empty()) {
-            const auto& pc = resources.push_constant_buffers.front();
-            compiler.unset_decoration(pc.id, spv::DecorationDescriptorSet);
-            compiler.set_decoration(pc.id, spv::DecorationBinding, kImmediateUboSlot);
-            outRefl.hasImmediates = true;
-        }
-
         uint32_t nextSsboSlot = 0;
         for (const auto& ssbo : resources.storage_buffers) {
+            if (pcVars.count(ssbo.id)) {
+                compiler.unset_decoration(ssbo.id, spv::DecorationDescriptorSet);
+                compiler.set_decoration(ssbo.id, spv::DecorationBinding, kImmediateSsboSlot);
+                outRefl.hasImmediates = true;
+                continue;
+            }
             const uint32_t group = compiler.get_decoration(ssbo.id, spv::DecorationDescriptorSet);
             const uint32_t binding = compiler.get_decoration(ssbo.id, spv::DecorationBinding);
-            if (nextSsboSlot >= DK_NUM_STORAGE_BUFS) {
-                outError = "Exceeded max SSBO bindings (16)";
+            if (nextSsboSlot >= kImmediateSsboSlot) {
+                outError = "Exceeded max user SSBO bindings (15)";
                 return false;
             }
             const uint32_t dkSlot = nextSsboSlot++;
