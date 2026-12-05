@@ -360,8 +360,6 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
                        ((curPipe->depthStencil.depthTestEnable & 1u) << 1) |
                        ((curPipe->depthStencil.depthWriteEnable & 1u) << 2) |
                        ((curPipe->rasterizer.cullMode & 3u) << 3) |
-                       ((curPipe->blendStates[0].colorSrcFactor & 0xFFu) << 8) |
-                       ((curPipe->blendStates[0].colorDstFactor & 0xFFu) << 16) |
                        ((abMask & 3u) << 24);
         sd.fsHash = curPipe->hasFragment ? curPipe->fs.wgslHash : curPipe->vs.wgslHash;
         dkCmdBufReportCounter(cmdBuf, DkCounter_Timestamp,
