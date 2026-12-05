@@ -6,6 +6,8 @@
 #include <webgpu/webgpu_cpp.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -720,7 +722,11 @@ void wgpuSurfaceGetCurrentTexture(WGPUSurface surface, WGPUSurfaceTexture* surfa
     auto* surf = reinterpret_cast<DkSurface*>(surface);
     if (!surf->device) return;
 
+    const auto t0 = std::chrono::steady_clock::now();
     const int slot = surf->device->core.AcquireSwapchainImage();
+    const auto acqUs = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
+    (void)acqUs;
     if (slot < 0 || slot >= int(Core::kSwapchainImages) || !surf->swapchainTextures[slot]) return;
     surf->acquiredSlot = slot;
     surf->swapchainTextures[slot]->AddRef();
@@ -732,11 +738,31 @@ WGPUStatus wgpuSurfacePresent(WGPUSurface surface) {
     if (!surface) return WGPUStatus_Error;
     auto* surf = reinterpret_cast<DkSurface*>(surface);
     if (!surf->device || surf->acquiredSlot < 0) return WGPUStatus_Error;
+    const auto t0 = std::chrono::steady_clock::now();
     if (surf->device->activeFrameOpen) {
         SubmitCommandBuffers(surf->device, 0, nullptr);
     }
     surf->device->core.PresentSwapchainImage(surf->acquiredSlot);
+    const auto t1 = std::chrono::steady_clock::now();
     surf->acquiredSlot = -1;
+
+    static auto s_winStart = t1;
+    static uint64_t s_presUsSum = 0;
+    static uint64_t s_presUsMax = 0;
+    static uint32_t s_frames = 0;
+    const auto presUs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+    s_presUsSum += presUs;
+    if (presUs > s_presUsMax) s_presUsMax = presUs;
+    if (++s_frames >= 120) {
+        const double sec = std::chrono::duration<double>(t1 - s_winStart).count();
+        const double fps = sec > 0.0 ? double(s_frames) / sec : 0.0;
+        std::fprintf(stderr, "[deko3d-perf] fps=%.2f present_avg=%.2fms present_max=%.2fms\n",
+                     fps, double(s_presUsSum) / 1000.0 / double(s_frames), double(s_presUsMax) / 1000.0);
+        s_winStart = t1;
+        s_presUsSum = 0;
+        s_presUsMax = 0;
+        s_frames = 0;
+    }
     return WGPUStatus_Success;
 }
 

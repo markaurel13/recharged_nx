@@ -15,6 +15,8 @@
 #include <dolphin/gx.h>
 #include <cmath>
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <thread>
 #include <optional>
 #include <stdexcept>
@@ -41,6 +43,18 @@ struct FrontendMovieRenderer::Implementation
     resources::ThpMovieFrameHandle retained;
     std::optional<std::uint64_t> pending;std::uint64_t presentation=0;
     const glModelPacket* packet=nullptr;
+    using Clock=std::chrono::steady_clock;
+    std::uint64_t render_frames=0,submit_us_sum=0,submit_us_max=0,drain_us_sum=0,drain_us_max=0,finish_us_sum=0,finish_us_max=0;
+    void LogPerf(const char* tag)const
+    {
+        if(!render_frames)return;
+        const double sub_avg=double(submit_us_sum)/1000.0/double(render_frames);
+        const double drn_avg=double(drain_us_sum)/1000.0/double(render_frames);
+        const double fin_avg=double(finish_us_sum)/1000.0/double(render_frames);
+        std::fprintf(stderr,"[movie-render-perf:%s] frames=%llu submit_avg=%.2fms submit_max=%.2fms drain_avg=%.2fms drain_max=%.2fms finish_avg=%.2fms finish_max=%.2fms\n",
+            tag,static_cast<unsigned long long>(render_frames),sub_avg,double(submit_us_max)/1000.0,
+            drn_avg,double(drain_us_max)/1000.0,fin_avg,double(finish_us_max)/1000.0);
+    }
     Implementation(GLResourcePool& p,unsigned w,unsigned h,void(*d)()):pool(p),drain(d),width(w),height(h)
     {
         Require(d&&Linked(&p)&&glGetTextureManager()&&!glIsFrameActive()&&!glNativeViewDispatchActive(),"Movie renderer needs idle real graphics storage");
@@ -88,7 +102,7 @@ struct FrontendMovieRenderer::Implementation
         busy=true;try{drain();Storage();pool.ReleaseResource(mark);mark=0;retained.reset();busy=false;}
         catch(...){busy=false;throw;}
     }
-    ~Implementation(){try{Release();}catch(...){std::terminate();}}
+    ~Implementation(){LogPerf("end");try{Release();}catch(...){std::terminate();}}
 };
 FrontendMovieRenderer::FrontendMovieRenderer(GLResourcePool& p,unsigned w,unsigned h,void(*d)()):impl_(std::make_unique<Implementation>(p,w,h,d)){}
 FrontendMovieRenderer::~FrontendMovieRenderer()=default;
@@ -107,6 +121,7 @@ void FrontendMovieRenderer::Submit(GLView& view,resources::ThpMovieFrameHandle f
         "Movie image transform must be planar affine");
     for(float value:quad.colour)Require(std::isfinite(value)&&value>=0&&value<=1,"Movie tint is outside source colour range");
     s.busy=true;struct Leave{bool& b;~Leave(){b=false;}}leave{s.busy};
+    const auto sub_t0=Implementation::Clock::now();
     s.pending=glNativeFrameGeneration();s.presentation=aurora_get_last_presentation().sequence;s.retained=std::move(frame);
     const std::array<const std::vector<std::uint8_t>*,3> planes{&s.retained->y,&s.retained->u,&s.retained->v};
     for(unsigned i=0;i<3;++i)s.textures[i]->m_SwizzledData=const_cast<std::uint8_t*>(planes[i]->data());
@@ -132,18 +147,29 @@ void FrontendMovieRenderer::Submit(GLView& view,resources::ThpMovieFrameHandle f
     nlFloatColour tint;std::copy(quad.colour.begin(),quad.colour.end(),tint.c);
     auto* model=BuildMovieImageQuad(&view,s.hashes[0],tint,positions,uv);Require(model&&model->numPackets==1,"Original movie quad failed");
     s.packet=model->packets;detail::BeginMovieDrawObservation(s.packet);
+    const auto sub_us=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(Implementation::Clock::now()-sub_t0).count());
+    s.submit_us_sum+=sub_us;if(sub_us>s.submit_us_max)s.submit_us_max=sub_us;
 }
 FrontendMoviePresentation::Handle FrontendMovieRenderer::FinishFrame()
 {
     auto& s=*impl_;s.Thread();s.Storage();if(!s.pending)return{};
     Require(!glIsFrameActive()&&glNativeFrameGeneration()!=*s.pending,"Send or cancel movie frame before finishing");
     s.busy=true;struct Leave{bool& b;~Leave(){b=false;}}leave{s.busy};
-    const auto generation=glNativeFrameGeneration();s.drain();s.Storage();
+    const auto fin_t0=Implementation::Clock::now();
+    const auto generation=glNativeFrameGeneration();
+    const auto drn_t0=Implementation::Clock::now();
+    s.drain();
+    const auto drn_us=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(Implementation::Clock::now()-drn_t0).count());
+    s.drain_us_sum+=drn_us;if(drn_us>s.drain_us_max)s.drain_us_max=drn_us;
+    s.Storage();
     Require(!glIsFrameActive()&&generation==glNativeFrameGeneration(),"Movie drain changed original frame");
     const auto presented=aurora_get_last_presentation();
     const bool drawn=s.packet&&detail::FinishMovieDrawObservation(s.packet);s.packet=nullptr;
     const bool exact=drawn&&generation==*s.pending+1&&presented.sequence==s.presentation+1;
     s.pending.reset();
+    const auto fin_us=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(Implementation::Clock::now()-fin_t0).count());
+    s.finish_us_sum+=fin_us;if(fin_us>s.finish_us_max)s.finish_us_max=fin_us;++s.render_frames;
+    if(s.render_frames%60==0)s.LogPerf("60f");
     if(!exact)return{};
     return FrontendMoviePresentation::Handle(new FrontendMoviePresentation(s.retained,presented.sequence));
 }
