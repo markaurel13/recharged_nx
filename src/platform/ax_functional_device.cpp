@@ -5,6 +5,8 @@
 #include <dolphin/ai.h>
 #include "platform/ai.h"
 #include "platform/interrupts.h"
+#include <chrono>
+#include <cstdio>
 #include <limits>
 #include <stdexcept>
 #include <thread>
@@ -108,6 +110,9 @@ struct NativeAXFunctionalDevice::State {
         if(bytes!=128||(address!=s.bindings.addresses[0]&&address!=s.bindings.addresses[0]+128))
             throw std::invalid_argument("functional AX request is not an actual source command slot");
         const NativeDSPMemoryScope transfers; // one lock for the whole command frame
+#if defined(__SWITCH__)
+        const auto ax_t0=std::chrono::steady_clock::now();
+#endif
         s.ValidateList(ReadNativeAXCommandList(memory,address,bytes));
         auto frame=PrepareNativeAXCommandFrame(memory,address,bytes,s.history,s.filter.View());
         for(const auto& voice:frame.voices) {
@@ -116,6 +121,27 @@ struct NativeAXFunctionalDevice::State {
                 throw std::invalid_argument("functional AX PB has a non-original record boundary");
         }
         CommitNativeAXCommandFrame(memory,frame,s.history);
+#if defined(__SWITCH__)
+        {
+            const auto ax_us=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-ax_t0).count());
+            static std::uint64_t s_sumUs=0,s_maxUs=0,s_voices=0,s_writes=0,s_cnt=0;
+            static auto s_winStart=std::chrono::steady_clock::now();
+            s_sumUs+=ax_us;
+            if(ax_us>s_maxUs) s_maxUs=ax_us;
+            s_voices+=frame.active_voices;
+            s_writes+=frame.written_bytes;
+            if(++s_cnt>=200) {
+                const auto winNow=std::chrono::steady_clock::now();
+                const double sec=std::chrono::duration<double>(winNow-s_winStart).count();
+                std::fprintf(stderr,"[ax-perf] calls=200 rate=%.1fHz avg=%.2fms max=%.2fms activeVoices=%.1f avgWrite=%lluB\n",
+                    sec>0.0 ? 200.0/sec : 0.0,
+                    double(s_sumUs)/1000.0/200.0, double(s_maxUs)/1000.0,
+                    double(s_voices)/200.0, static_cast<unsigned long long>(s_writes/200u));
+                s_sumUs=s_maxUs=s_voices=s_writes=s_cnt=0;
+                s_winStart=winNow;
+            }
+        }
+#endif
         ++s.processed;s.active=frame.active_voices;s.aux=frame.aux_commands;
         const NativeAXDeviceFrameResult result{frame.consumed_words,
             std::uint16_t(frame.voice_count-frame.active_voices),96,18,frame.written_bytes};
