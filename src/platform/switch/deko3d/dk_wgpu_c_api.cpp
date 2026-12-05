@@ -606,10 +606,26 @@ void wgpuQueueRelease(WGPUQueue queue) {
     if (queue) reinterpret_cast<DkWgpuQueue*>(queue)->Release();
 }
 void wgpuQueueSetLabel(WGPUQueue, WGPUStringView) {}
+namespace {
+struct PerfAccum {
+    std::chrono::steady_clock::time_point winStart = std::chrono::steady_clock::now();
+    uint64_t acqUs = 0;
+    uint64_t subUs = 0;
+    uint64_t wbufUs = 0;
+    uint64_t wtexUs = 0;
+    uint64_t presUs = 0;
+    uint32_t frames = 0;
+};
+PerfAccum g_perf;
+}  // namespace
+
 void wgpuQueueSubmit(WGPUQueue queue, size_t commandCount, WGPUCommandBuffer const* commands) {
     if (!queue) return;
+    const auto t0 = std::chrono::steady_clock::now();
     auto* q = reinterpret_cast<DkWgpuQueue*>(queue);
     SubmitCommandBuffers(q->device, commandCount, commands);
+    g_perf.subUs += static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
 }
 WGPUFuture wgpuQueueOnSubmittedWorkDone(WGPUQueue queue, WGPUQueueWorkDoneCallbackInfo callbackInfo) {
     if (!queue) return {0};
@@ -639,14 +655,20 @@ WGPUFuture wgpuQueueOnSubmittedWorkDone(WGPUQueue queue, WGPUQueueWorkDoneCallba
 }
 void wgpuQueueWriteBuffer(WGPUQueue queue, WGPUBuffer buffer, uint64_t bufferOffset, void const* data, size_t size) {
     if (!queue || !buffer) return;
+    const auto t0 = std::chrono::steady_clock::now();
     QueueWriteBuffer(reinterpret_cast<DkWgpuQueue*>(queue)->device, reinterpret_cast<DkBuffer*>(buffer), bufferOffset,
                      data, size);
+    g_perf.wbufUs += static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
 }
 void wgpuQueueWriteTexture(WGPUQueue queue, WGPUTexelCopyTextureInfo const* destination, void const* data,
                            size_t dataSize, WGPUTexelCopyBufferLayout const* dataLayout,
                            WGPUExtent3D const* writeSize) {
     if (!queue) return;
+    const auto t0 = std::chrono::steady_clock::now();
     QueueWriteTexture(reinterpret_cast<DkWgpuQueue*>(queue)->device, destination, data, dataSize, dataLayout, writeSize);
+    g_perf.wtexUs += static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
 }
 
 // ---- Surface ----
@@ -724,9 +746,8 @@ void wgpuSurfaceGetCurrentTexture(WGPUSurface surface, WGPUSurfaceTexture* surfa
 
     const auto t0 = std::chrono::steady_clock::now();
     const int slot = surf->device->core.AcquireSwapchainImage();
-    const auto acqUs = static_cast<uint64_t>(
+    g_perf.acqUs += static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
-    (void)acqUs;
     if (slot < 0 || slot >= int(Core::kSwapchainImages) || !surf->swapchainTextures[slot]) return;
     surf->acquiredSlot = slot;
     surf->swapchainTextures[slot]->AddRef();
@@ -746,22 +767,23 @@ WGPUStatus wgpuSurfacePresent(WGPUSurface surface) {
     const auto t1 = std::chrono::steady_clock::now();
     surf->acquiredSlot = -1;
 
-    static auto s_winStart = t1;
-    static uint64_t s_presUsSum = 0;
-    static uint64_t s_presUsMax = 0;
-    static uint32_t s_frames = 0;
-    const auto presUs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
-    s_presUsSum += presUs;
-    if (presUs > s_presUsMax) s_presUsMax = presUs;
-    if (++s_frames >= 120) {
-        const double sec = std::chrono::duration<double>(t1 - s_winStart).count();
-        const double fps = sec > 0.0 ? double(s_frames) / sec : 0.0;
-        std::fprintf(stderr, "[deko3d-perf] fps=%.2f present_avg=%.2fms present_max=%.2fms\n",
-                     fps, double(s_presUsSum) / 1000.0 / double(s_frames), double(s_presUsMax) / 1000.0);
-        s_winStart = t1;
-        s_presUsSum = 0;
-        s_presUsMax = 0;
-        s_frames = 0;
+    g_perf.presUs += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+    if (++g_perf.frames >= 120) {
+        const double totalMs = std::chrono::duration<double, std::milli>(t1 - g_perf.winStart).count();
+        const double fps = totalMs > 0.0 ? (double(g_perf.frames) * 1000.0) / totalMs : 0.0;
+        const double f = double(g_perf.frames);
+        const double acq = double(g_perf.acqUs) / 1000.0 / f;
+        const double sub = double(g_perf.subUs) / 1000.0 / f;
+        const double wbuf = double(g_perf.wbufUs) / 1000.0 / f;
+        const double wtex = double(g_perf.wtexUs) / 1000.0 / f;
+        const double pres = double(g_perf.presUs) / 1000.0 / f;
+        const double frameAvg = totalMs / f;
+        const double other = frameAvg - (acq + sub + wbuf + wtex + pres);
+        std::fprintf(stderr,
+                     "[deko3d-perf] fps=%.2f frame=%.2fms acq=%.2f sub=%.2f wbuf=%.2f wtex=%.2f pres=%.2f cpu_other=%.2f\n",
+                     fps, frameAvg, acq, sub, wbuf, wtex, pres, other);
+        g_perf = PerfAccum{};
+        g_perf.winStart = t1;
     }
     return WGPUStatus_Success;
 }
