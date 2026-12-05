@@ -10,6 +10,11 @@
 #include "platform/graphics_backend.h"
 #include "runtime/original_sh_menu_diagnostic.h"
 #include <charconv>
+#include <atomic>
+
+namespace mscharged {
+extern std::atomic<uint32_t> g_dkAbTestMask;
+}
 #include <aurora/aurora.h>
 #include <aurora/hardware.h>
 #include "bootstrap/antialiasing.h"
@@ -5219,20 +5224,23 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                 {
                     static bool s_fpsComboWasDown=false;
                     bool comboDown=false;
+                    uint32_t abMask=0;
                     int padCount=0;
                     if(SDL_JoystickID* ids=SDL_GetGamepads(&padCount)) {
                         for(int i=0; i<padCount; ++i) {
                             if(SDL_Gamepad* pad=SDL_GetGamepadFromID(ids[i])) {
+                                if(SDL_GetGamepadAxis(pad,SDL_GAMEPAD_AXIS_LEFT_TRIGGER)>16000) abMask|=1u;
+                                if(SDL_GetGamepadAxis(pad,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)>16000) abMask|=2u;
                                 if(SDL_GetGamepadButton(pad,SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) &&
                                    SDL_GetGamepadButton(pad,SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) &&
                                    SDL_GetGamepadButton(pad,SDL_GAMEPAD_BUTTON_DPAD_DOWN)) {
                                     comboDown=true;
-                                    break;
                                 }
                             }
                         }
                         SDL_free(ids);
                     }
+                    mscharged::g_dkAbTestMask.store(abMask,std::memory_order_relaxed);
                     if(comboDown && !s_fpsComboWasDown) {
                         const bool on=!launch.settings.fps_overlay;
                         launch.settings.fps_overlay=on;

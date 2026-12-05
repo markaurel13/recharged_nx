@@ -54,6 +54,7 @@ struct ProfSpan {
     uint16_t texW = 0;
     uint16_t texH = 0;
     uint32_t draws = 0;
+    uint32_t pipeFlags = 0;
     uint64_t fsHash = 0;
 };
 
