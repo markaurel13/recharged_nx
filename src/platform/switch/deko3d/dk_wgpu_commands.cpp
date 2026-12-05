@@ -433,7 +433,7 @@ void ExecuteComputePass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const std::vector<Re
 
     DkComputePipeline* curPipe = nullptr;
     DkBindGroup* bindGroups[4]{};
-    std::vector<uint32_t> dynOffsets[4];
+    const std::vector<uint32_t>* dynOffsets[4]{};
     uint8_t immData[256]{};
     uint32_t immSize = 0;
     bool pipeDirty = false;
@@ -450,7 +450,7 @@ void ExecuteComputePass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const std::vector<Re
         case RecordedComputeCmd::Kind::SetBindGroup:
             if (cmd.groupIndex < 4) {
                 bindGroups[cmd.groupIndex] = cmd.bindGroup;
-                dynOffsets[cmd.groupIndex] = cmd.dynamicOffsets;
+                dynOffsets[cmd.groupIndex] = &cmd.dynamicOffsets;
                 bindDirty = true;
             }
             break;
