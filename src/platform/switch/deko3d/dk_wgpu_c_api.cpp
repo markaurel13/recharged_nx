@@ -966,10 +966,25 @@ WGPUTexture wgpuDeviceCreateTexture(WGPUDevice device, WGPUTextureDescriptor con
     if (descriptor->usage & WGPUTextureUsage_StorageBinding) {
         flags |= DkImageFlags_UsageLoadStore;
     }
-    // deko3d 0.5.0 workaround: BC textures 24-32 px tall corrupt mip 0 unless CustomTileSize is used
-    if (tex->formatInfo.isCompressed && tex->height >= 24 && tex->height <= 32) {
-        flags |= DkImageFlags_CustomTileSize;
-        lm.tileSize = DkTileSize_TwoGobs;
+    // deko3d 0.5.0 workaround: shrink tile size when pickTileSize > calcLevelOffset (e.g. BC 24-32px tall)
+    if (!(flags & (DkImageFlags_PitchLinear | DkImageFlags_CustomTileSize | DkImageFlags_UsageVideo)) &&
+        lm.type != DkImageType_1D && lm.type != DkImageType_1DArray && lm.type != DkImageType_3D &&
+        lm.type != DkImageType_Buffer) {
+        uint32_t rows = (tex->height + tex->formatInfo.blockHeight - 1u) / tex->formatInfo.blockHeight;
+        if ((lm.type == DkImageType_2DMS || lm.type == DkImageType_2DMSArray) &&
+            (lm.msMode == DkMsMode_4x || lm.msMode == DkMsMode_8x)) {
+            rows *= 2u;
+        }
+        const uint32_t gobs = (rows + rows / 2u + 7u) / 8u;
+        const uint32_t tile = gobs >= 16u ? 4u : gobs >= 8u ? 3u : gobs >= 4u ? 2u : gobs >= 2u ? 1u : 0u;
+        uint32_t shrunk = tile;
+        while (shrunk > 0u && (8u << (shrunk - 1u)) >= rows) {
+            --shrunk;
+        }
+        if (shrunk != tile) {
+            flags |= DkImageFlags_CustomTileSize;
+            lm.tileSize = static_cast<DkTileSize>(shrunk);
+        }
     }
     lm.flags = flags;
 
