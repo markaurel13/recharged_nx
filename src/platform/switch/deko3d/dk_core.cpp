@@ -116,7 +116,7 @@ bool Core::Initialize() {
         slot.uploadCpu = static_cast<uint8_t*>(dkMemBlockGetCpuAddr(slot.uploadMem));
         slot.uploadGpu = dkMemBlockGetGpuAddr(slot.uploadMem);
         slot.profMem =
-            CreateMemBlock(4096u, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached, "prof");
+            CreateMemBlock(8192u, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached, "prof");
         if (slot.profMem) {
             slot.profCpu = static_cast<uint64_t*>(dkMemBlockGetCpuAddr(slot.profMem));
             slot.profGpu = dkMemBlockGetGpuAddr(slot.profMem);
@@ -279,8 +279,8 @@ void Core::BeginFrameSlot() {
                 uint32_t maxH = 0;
             } s_gpuProf;
             for (uint32_t i = 0; i < slot.profSpanCount; ++i) {
-                const uint64_t t0 = slot.profCpu[i * 4u];
-                const uint64_t t1 = slot.profCpu[i * 4u + 2u];
+                const uint64_t t0 = slot.profCpu[i * 4u + 1u];
+                const uint64_t t1 = slot.profCpu[i * 4u + 3u];
                 const uint64_t dt = (t1 >= t0) ? dkTimestampToNs(t1 - t0) : 0;
                 const ProfSpan& sp = slot.profSpans[i];
                 s_gpuProf.ns[static_cast<size_t>(sp.kind)] += dt;

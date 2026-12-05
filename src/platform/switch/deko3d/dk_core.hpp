@@ -55,7 +55,7 @@ struct FrameSlot {
     static constexpr uint32_t kCmdMemSize = 4u * 1024u * 1024u;
     static constexpr uint32_t kCmdMemSlack = 256u; // deko3d 0.5.0 overrun slack
     static constexpr uint32_t kUploadSize = 16u * 1024u * 1024u;
-    static constexpr uint32_t kMaxProfSpans = 64u;
+    static constexpr uint32_t kMaxProfSpans = 256u;
 
     DkCmdBuf cmdBuf = nullptr;
     DkMemBlock cmdMem = nullptr;
