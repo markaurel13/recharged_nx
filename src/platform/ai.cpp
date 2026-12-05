@@ -269,8 +269,8 @@ std::size_t Transfer(AIState& state, SDL_AudioStream* stream, bool* blocked = nu
                 const auto excessBytes = static_cast<std::uint64_t>(stream_avail_bytes - targetBytes);
                 const auto excessNs = (excessBytes / 4) * 1000000000ull / static_cast<std::uint64_t>(freq);
                 const auto shiftNs = std::min<std::uint64_t>(excessNs / 4, 8000000ull);
-                const auto maxShift = (now > state.clock_epoch) ? (now - state.clock_epoch) : 0ull;
-                state.clock_epoch += std::min(shiftNs, maxShift);
+                const auto maxShift = (now > state.clock_epoch) ? (now - state.clock_epoch) : std::uint64_t{0};
+                state.clock_epoch += std::min<std::uint64_t>(shiftNs, maxShift);
                 state.last_pace_ns = now;
             }
         }
