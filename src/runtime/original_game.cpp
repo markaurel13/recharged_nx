@@ -5180,6 +5180,34 @@ int mscharged::RunOriginalGame(int argc, char** argv,
 #endif
             }
             if(hostOverlay) {
+#if defined(__SWITCH__)
+                {
+                    static bool s_fpsComboWasDown=false;
+                    bool comboDown=false;
+                    int padCount=0;
+                    if(SDL_JoystickID* ids=SDL_GetGamepads(&padCount)) {
+                        for(int i=0; i<padCount; ++i) {
+                            if(SDL_Gamepad* pad=SDL_GetGamepadFromID(ids[i])) {
+                                if(SDL_GetGamepadButton(pad,SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) &&
+                                   SDL_GetGamepadButton(pad,SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) &&
+                                   SDL_GetGamepadButton(pad,SDL_GAMEPAD_BUTTON_DPAD_DOWN)) {
+                                    comboDown=true;
+                                    break;
+                                }
+                            }
+                        }
+                        SDL_free(ids);
+                    }
+                    if(comboDown && !s_fpsComboWasDown) {
+                        const bool on=!launch.settings.fps_overlay;
+                        launch.settings.fps_overlay=on;
+                        hostOverlay->SetPerformance(on ? std::optional(mscharged::runtime::ParseOverlayCorner(
+                            launch.settings.fps_overlay_corner).value_or(mscharged::runtime::OverlayCorner::TopRight))
+                            : std::nullopt);
+                    }
+                    s_fpsComboWasDown=comboDown;
+                }
+#endif
                 if(const auto rate=frameRate.Sample(frames,now)) hostOverlay->SetRate(*rate);
                 const auto size=aurora_get_window_size();
                 // The status's button, in the window's coordinates (the mouse's):
