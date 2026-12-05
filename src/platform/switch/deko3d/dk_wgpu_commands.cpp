@@ -386,7 +386,9 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
                     sd.h = static_cast<uint16_t>(drawSeq);
                     sd.samples = 0;
                     sd.draws = cmd.u[0];
-                    sd.fsHash = curPipe->hasFragment ? curPipe->fs.wgslHash : curPipe->vs.wgslHash;
+                    sd.fsHash = (static_cast<uint64_t>(curPipe->vtxAttribs.size()) << 32) |
+                                (static_cast<uint64_t>(curPipe->hasFragment ? curPipe->fs.reflection.samplers.size() : 0) << 16) |
+                                static_cast<uint64_t>(curPipe->hasFragment ? curPipe->fs.reflection.ubos.size() : 0);
                     dkCmdBufReportCounter(cmdBuf, DkCounter_Timestamp,
                                           slot.profGpu + static_cast<uint64_t>(sdIdx) * 32u);
                 }
@@ -410,7 +412,9 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
                     sd.h = static_cast<uint16_t>(drawSeq);
                     sd.samples = 1;
                     sd.draws = cmd.u[0];
-                    sd.fsHash = curPipe->hasFragment ? curPipe->fs.wgslHash : curPipe->vs.wgslHash;
+                    sd.fsHash = (static_cast<uint64_t>(curPipe->vtxAttribs.size()) << 32) |
+                                (static_cast<uint64_t>(curPipe->hasFragment ? curPipe->fs.reflection.samplers.size() : 0) << 16) |
+                                static_cast<uint64_t>(curPipe->hasFragment ? curPipe->fs.reflection.ubos.size() : 0);
                     dkCmdBufReportCounter(cmdBuf, DkCounter_Timestamp,
                                           slot.profGpu + static_cast<uint64_t>(sdIdx) * 32u);
                 }
