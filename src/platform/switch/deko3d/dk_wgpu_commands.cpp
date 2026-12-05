@@ -302,6 +302,17 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
         return true;
     };
 
+    uint32_t passDraws = 0;
+    for (const auto& cmd : pass.cmds) {
+        if (cmd.kind == RecordedPassCmd::Kind::Draw || cmd.kind == RecordedPassCmd::Kind::DrawIndexed ||
+            cmd.kind == RecordedPassCmd::Kind::DrawIndirect || cmd.kind == RecordedPassCmd::Kind::DrawIndexedIndirect) {
+            ++passDraws;
+        }
+    }
+    FrameSlot& slot = core.ActiveSlot();
+    const bool profileSlowDraws = (targetW >= 1280 && passDraws >= 2 && passDraws <= 32 && slot.profCpu != nullptr);
+    uint32_t drawSeq = 0;
+
     auto beginSlowDraw = [&](uint32_t count) -> int32_t {
         if (!profileSlowDraws || slot.profSpanCount >= FrameSlot::kMaxProfSpans) return -1;
         const int32_t sdIdx = static_cast<int32_t>(slot.profSpanCount++);
@@ -333,17 +344,6 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
                                   slot.profGpu + static_cast<uint64_t>(sdIdx) * 32u + 16u);
         }
     };
-
-    uint32_t passDraws = 0;
-    for (const auto& cmd : pass.cmds) {
-        if (cmd.kind == RecordedPassCmd::Kind::Draw || cmd.kind == RecordedPassCmd::Kind::DrawIndexed ||
-            cmd.kind == RecordedPassCmd::Kind::DrawIndirect || cmd.kind == RecordedPassCmd::Kind::DrawIndexedIndirect) {
-            ++passDraws;
-        }
-    }
-    FrameSlot& slot = core.ActiveSlot();
-    const bool profileSlowDraws = (targetW >= 1280 && passDraws >= 2 && passDraws <= 32 && slot.profCpu != nullptr);
-    uint32_t drawSeq = 0;
 
     for (const auto& cmd : pass.cmds) {
         switch (cmd.kind) {
