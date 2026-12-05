@@ -514,7 +514,7 @@ void ExecuteOp(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedOp& op, uint64_
             profIdx = static_cast<int32_t>(slot.profSpanCount++);
             slot.profSpans[profIdx] = sp;
             dkCmdBufReportCounter(cmdBuf, DkCounter_Timestamp,
-                                  slot.profGpu + static_cast<uint64_t>(profIdx * 2) * sizeof(uint64_t));
+                                  slot.profGpu + static_cast<uint64_t>(profIdx) * 32u);
         }
     }
     switch (op.kind) {
@@ -626,7 +626,7 @@ void ExecuteOp(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedOp& op, uint64_
     }
     if (profIdx >= 0) {
         dkCmdBufReportCounter(cmdBuf, DkCounter_Timestamp,
-                              slot.profGpu + static_cast<uint64_t>(profIdx * 2 + 1) * sizeof(uint64_t));
+                              slot.profGpu + static_cast<uint64_t>(profIdx) * 32u + 16u);
     }
 }
 
