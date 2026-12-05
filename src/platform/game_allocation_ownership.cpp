@@ -263,6 +263,18 @@ struct Registry
             array_resolve_epoch = 1;
         }
     }
+    void InvalidateArrayResolveRange(std::uintptr_t address, std::size_t bytes) noexcept
+    {
+        if (!bytes) return;
+        for (auto& slot : array_resolve_cache)
+        {
+            if (slot.epoch == array_resolve_epoch &&
+                Overlaps(slot.address, slot.span.bytes ? slot.span.bytes : 1u, address, bytes))
+            {
+                slot.epoch = 0;
+            }
+        }
+    }
     void InvalidateRecordCache() noexcept
     {
         for (auto& slot : record_cache) slot.valid = false;
@@ -614,7 +626,7 @@ void RetireCompletedByteRange(Allocation& owner, std::uintptr_t address, std::si
 void RetireByteRange(Allocation& owner, std::uintptr_t address, std::size_t bytes,
                      ByteSpans::node_type& split)
 {
-    State().InvalidateArrayResolveCache();
+    State().InvalidateArrayResolveRange(address, bytes);
     RetireCompletedByteRange(owner, address, bytes, split);
     for (auto i = owner.pending_writes.begin(); i != owner.pending_writes.end();)
     {
@@ -1530,7 +1542,7 @@ void GameGraphicsStorageReservation::Commit(void* pointer)
     pending.record.key() = address;
     auto inserted = owner->second.graphics_storage.insert(std::move(pending.record));
     if (!inserted.inserted) throw std::logic_error("Graphics suballocation address conflict");
-    state.InvalidateArrayResolveCache();
+    state.InvalidateArrayResolveRange(address, bytes);
 }
 GameGraphicsRetirementReservation::GameGraphicsRetirementReservation() : pending_(nullptr)
 {
@@ -1567,7 +1579,7 @@ void RetireGraphicsRange(void* pending_, const void* pointer, std::size_t bytes,
     Preserve(state, owner);
     auto& pending = *static_cast<PendingGraphicsRetirement*>(pending_);
     RetireByteRange(owner->second, address, bytes, pending.split);
-    state.InvalidateArrayResolveCache();
+    state.InvalidateArrayResolveRange(address, bytes);
     if (!keepRewound) { spans.erase(first, last); return; }
     // The original pool only moves its top; memory and incarnations remain.
     for (; first != last; ++first) first->second.rewound = true;
@@ -1674,7 +1686,7 @@ void RegisterGameGraphicsArray(const void* pointer, std::size_t bytes)
         next->second = {bytes, completed.logical_base, completed.logical_bytes,
                         completed.logical_tag, completed.domain};
         graphics->second.array_aliases = true;
-        state.InvalidateArrayResolveCache();
+        state.InvalidateArrayResolveRange(address, bytes);
         return;
     }
     bool aliases = graphics->second.array_aliases;
@@ -1688,7 +1700,7 @@ void RegisterGameGraphicsArray(const void* pointer, std::size_t bytes)
     bounds.emplace(address, GraphicsArrayBound{bytes, completed.logical_base, completed.logical_bytes,
                                               completed.logical_tag, completed.domain});
     graphics->second.array_aliases = aliases;
-    state.InvalidateArrayResolveCache();
+    state.InvalidateArrayResolveRange(address, bytes);
 }
 GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer)
 {

@@ -359,7 +359,7 @@ extern "C" void charged_switch_end_startup_boost(void)
 {
     SetCpuBoost(false);
     const char* sampleEnv = std::getenv("RECHARGED_SWITCH_PC_SAMPLE");
-    if ((!sampleEnv || *sampleEnv != '0') && !g_sampler_started.exchange(true, std::memory_order_acq_rel))
+    if (sampleEnv && *sampleEnv == '1' && !g_sampler_started.exchange(true, std::memory_order_acq_rel))
     {
         g_sampler_thread = std::thread(SamplerLoop);
     }
