@@ -68,6 +68,7 @@ struct AIState {
     bool held{};
     std::uint64_t hold_start_ns{};
     mscharged::platform::NativeAIDeliveryStatus delivery{};
+    std::uint64_t last_pace_ns{};
     float output_gain{1.0f};
     char error[256]{};
 };
@@ -89,7 +90,7 @@ int Frequency(u32 rate) { return rate == AI_SAMPLERATE_32KHZ ? 32000 : 48000; }
 // device pull and one DMA block so a short owner delay is not audible. It also
 // bounds DMA catch-up after a longer host stall.
 #if defined(__SWITCH__)
-constexpr std::uint64_t kDeliveryAllowanceNs = 24000000;
+constexpr std::uint64_t kDeliveryAllowanceNs = 32000000;
 #else
 constexpr std::uint64_t kDeliveryAllowanceNs = 12000000;
 #endif
@@ -245,7 +246,7 @@ void StartOutputIfReady(AIState& state, SDL_AudioStream* stream) noexcept {
     state.output.device_start_ns = SDL_GetTicksNS();
 }
 
-std::size_t Transfer(AIState& state, SDL_AudioStream* stream, bool* blocked = nullptr) noexcept {
+std::size_t Transfer(AIState& state, SDL_AudioStream* stream, bool* blocked = nullptr, int stream_avail_bytes = -1) noexcept {
     // This same exclusion protects source DMA writes/stop/free. SDL workers
     // only try the lock; they never wait for source code while holding SDL's
     // stream lock. A source critical section defers this native safe point.
@@ -258,7 +259,23 @@ std::size_t Transfer(AIState& state, SDL_AudioStream* stream, bool* blocked = nu
     {
         std::lock_guard lock(state.mutex);
         if (!state.initialized || !state.running || state.callback_active) return 0;
-        const auto elapsed = now - state.clock_epoch;
+#if defined(__SWITCH__)
+        if (stream_avail_bytes >= 0 && state.output_started &&
+            now > state.last_pace_ns + 20000000ull) {
+            const int freq = Frequency(state.rate);
+            const int highWaterBytes = freq * 4 * 128 / 1000;
+            const int targetBytes = freq * 4 * 80 / 1000;
+            if (stream_avail_bytes > highWaterBytes) {
+                const auto excessBytes = static_cast<std::uint64_t>(stream_avail_bytes - targetBytes);
+                const auto excessNs = (excessBytes / 4) * 1000000000ull / static_cast<std::uint64_t>(freq);
+                const auto shiftNs = std::min<std::uint64_t>(excessNs / 4, 8000000ull);
+                const auto maxShift = (now > state.clock_epoch) ? (now - state.clock_epoch) : 0ull;
+                state.clock_epoch += std::min(shiftNs, maxShift);
+                state.last_pace_ns = now;
+            }
+        }
+#endif
+        const auto elapsed = (now > state.clock_epoch) ? (now - state.clock_epoch) : 0ull;
         const auto frames = (elapsed / 1000000000ull) * Frequency(state.rate) +
                             (elapsed % 1000000000ull) * Frequency(state.rate) / 1000000000ull;
         const auto due = frames / 8;
@@ -588,24 +605,8 @@ bool ServiceNativeAI() {
             throw std::logic_error("AI interrupts must be serviced on the initialization/game thread");
         stream = state.stream;
     }
-    {
-        const int preAvail = stream ? SDL_GetAudioStreamAvailable(stream) : -1;
-        if (preAvail > 0) {
-            std::lock_guard lock(state.mutex);
-            // Switch's SDL2 SWITCHAUDIO drains slightly slower than wall clock
-            // due to 48kHz audren period rounding; keep stream depth bounded
-            // around ~48ms so audio never builds multi-second latency.
-            const int targetBytes = Frequency(state.rate) * 4 * 48 / 1000;
-            if (state.output_started && state.running && preAvail > targetBytes) {
-                const auto excessBytes = static_cast<std::uint64_t>(preAvail - targetBytes);
-                const auto excessNs = (excessBytes / 4) * 1000000000ull / static_cast<std::uint64_t>(Frequency(state.rate));
-                const auto now = SDL_GetTicksNS();
-                const auto maxShift = (now > state.clock_epoch) ? (now - state.clock_epoch) : 0ull;
-                state.clock_epoch += std::min(excessNs, maxShift);
-            }
-        }
-    }
-    Transfer(state, stream);
+    const int preAvail = stream ? SDL_GetAudioStreamAvailable(stream) : -1;
+    Transfer(state, stream, nullptr, preAvail);
     {
         static std::uint64_t s_lastSub = 0, s_lastShort = 0, s_lastSkip = 0, s_lastHeld = 0, s_lastCoal = 0;
         static std::uint64_t s_calls = 0;
