@@ -1,5 +1,5 @@
 diff --git a/lib/dolphin/gx/GXDispList.cpp b/lib/dolphin/gx/GXDispList.cpp
-index 0702d68..1951eaa 100644
+index 0702d68..2dd07fe 100644
 --- a/lib/dolphin/gx/GXDispList.cpp
 +++ b/lib/dolphin/gx/GXDispList.cpp
 @@ -63,7 +63,9 @@ void GXCallDisplayList(const void* data, u32 nbytes) {
@@ -7,14 +7,14 @@ index 0702d68..1951eaa 100644
    // Write display list contents to the FIFO
    aurora::gx::fifo::write_data(data, nbytes);
 -  aurora::gx::fifo::publish();
-+  if (nbytes >= 4096) {
++  if (nbytes >= 512) {
 +    aurora::gx::fifo::publish();
 +  }
  }
  
  }
 diff --git a/lib/gx/fifo.cpp b/lib/gx/fifo.cpp
-index e91a61b..0bdb296 100644
+index e91a61b..1b1a8d1 100644
 --- a/lib/gx/fifo.cpp
 +++ b/lib/gx/fifo.cpp
 @@ -42,7 +42,7 @@ const ProcessingMode kProcessingMode = [] {
@@ -22,7 +22,7 @@ index e91a61b..0bdb296 100644
    return value && *value && *value != '0' ? ProcessingMode::Inline : ProcessingMode::Thread;
  }();
 -constexpr uint32_t kDrawBatchSize = 1;
-+constexpr uint32_t kDrawBatchSize = 16;
++constexpr uint32_t kDrawBatchSize = 4;
  
  bool sFrameActive = false;
  std::atomic_bool sNativeRecording{false};

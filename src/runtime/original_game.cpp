@@ -1578,6 +1578,19 @@ int mscharged::RunOriginalGame(int argc, char** argv,
         // they help only replays, so only a program that plays one starts them.
         // RECHARGED_PARALLEL_POSE=0 turns them off.
         std::unique_ptr<mscharged::runtime::ParallelJobs> parallelJobs;
+#if defined(__SWITCH__)
+        {
+            const auto configureJobs=reinterpret_cast<ChargedConfigureParallelJobsFunction>(
+                mscharged::platform::FindNativeModuleSymbol(module,"charged_configure_parallel_jobs"));
+            const char* setting=std::getenv("RECHARGED_PARALLEL_POSE");
+            const unsigned workers=2u;
+            if(configureJobs && workers && !(setting && std::strcmp(setting,"0")==0)) {
+                parallelJobs=std::make_unique<mscharged::runtime::ParallelJobs>(workers);
+                configureJobs(parallelJobs->Table());
+                std::fprintf(stderr,"Switch: parallel character posing enabled on %u worker threads\n",workers);
+            }
+        }
+#else
         if(spectating) {
             const auto configureJobs=reinterpret_cast<ChargedConfigureParallelJobsFunction>(
                 mscharged::platform::FindNativeModuleSymbol(module,"charged_configure_parallel_jobs"));
@@ -1589,6 +1602,7 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                 std::fprintf(stderr,"Replays: the characters are posed on %u more threads\n",workers);
             }
         }
+#endif
         // A finished recording to its file.
         auto keepReplay=[&,gameId=std::string(release->game_id),revision=int(release->revision)](
                             const std::vector<std::uint8_t>& stream) {
