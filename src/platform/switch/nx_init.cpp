@@ -76,50 +76,6 @@ extern "C" void charged_switch_end_startup_boost(void)
     SetCpuBoost(false);
 }
 
-extern "C" int32_t __real_THPVideoDecode(const void* file, void* tileY, void* tileU, void* tileV, void* work);
-extern "C" int32_t __wrap_THPVideoDecode(const void* file, void* tileY, void* tileU, void* tileV, void* work)
-{
-    const auto t0 = std::chrono::steady_clock::now();
-    const int32_t rc = __real_THPVideoDecode(file, tileY, tileU, tileV, work);
-    const auto us = static_cast<uint64_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
-    static uint64_t s_sum = 0, s_max = 0, s_cnt = 0;
-    s_sum += us;
-    if (us > s_max) s_max = us;
-    if (++s_cnt % 30 == 0) {
-        std::fprintf(stderr, "[thp-wrap-perf] THPVideoDecode calls=%llu avg=%.2fms max=%.2fms\n",
-                     static_cast<unsigned long long>(s_cnt),
-                     double(s_sum) / 1000.0 / 30.0, double(s_max) / 1000.0);
-        s_sum = 0;
-        s_max = 0;
-    }
-    return rc;
-}
-
-extern "C" int32_t __real_AuroraTHPVideoDecodeBounded(const void* file, size_t fileSize, void* tileY, size_t sizeY,
-                                                      void* tileU, size_t sizeU, void* tileV, size_t sizeV,
-                                                      uint32_t width, uint32_t height);
-extern "C" int32_t __wrap_AuroraTHPVideoDecodeBounded(const void* file, size_t fileSize, void* tileY, size_t sizeY,
-                                                      void* tileU, size_t sizeU, void* tileV, size_t sizeV,
-                                                      uint32_t width, uint32_t height)
-{
-    const auto t0 = std::chrono::steady_clock::now();
-    const int32_t rc = __real_AuroraTHPVideoDecodeBounded(file, fileSize, tileY, sizeY, tileU, sizeU, tileV, sizeV, width, height);
-    const auto us = static_cast<uint64_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
-    static uint64_t s_sum = 0, s_max = 0, s_cnt = 0;
-    s_sum += us;
-    if (us > s_max) s_max = us;
-    if (++s_cnt % 30 == 0) {
-        std::fprintf(stderr, "[thp-wrap-perf] AuroraTHPVideoDecodeBounded calls=%llu avg=%.2fms max=%.2fms\n",
-                     static_cast<unsigned long long>(s_cnt),
-                     double(s_sum) / 1000.0 / 30.0, double(s_max) / 1000.0);
-        s_sum = 0;
-        s_max = 0;
-    }
-    return rc;
-}
-
 // The game's loading states show only a loading screen, which hardly uses the
 // GPU, while the CPU reads and sets up the next scene.
 extern "C" void charged_switch_follow_loading(unsigned task_state)

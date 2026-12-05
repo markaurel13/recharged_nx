@@ -11,7 +11,8 @@ target_link_libraries(charged_session_log PUBLIC SDL3::SDL3)
 target_include_directories(charged_session_log SYSTEM BEFORE PRIVATE src/platform/switch/include)
 
 add_executable(mscharged src/platform/switch/main.cpp src/platform/switch/nx_init.cpp
-    src/platform/switch/launcher_services.cpp src/platform/switch/sqlite_vfs.c)
+    src/platform/switch/launcher_services.cpp src/platform/switch/sqlite_vfs.c
+    src/platform/switch/thp_fast_decode.cpp)
 set_target_properties(mscharged PROPERTIES OUTPUT_NAME recharged)
 target_compile_features(mscharged PRIVATE cxx_std_20)
 target_include_directories(mscharged PRIVATE src)
