@@ -68,29 +68,26 @@ void Geometry(const NativeAXADPCMState& state) {
         throw std::logic_error("AX ADPCM loop/type descriptor is outside the qualified source domain");
 }
 }
-NativeAXADPCMState ParseNativeAXADPCMState(const unsigned char* wire) {
-    if(Half(wire+0x70)!=0)
-        throw std::logic_error("AX sample format is not DSP ADPCM");
-    const auto status=Half(wire+0x10);
-    if(status>1)throw std::logic_error("AX voice state is outside the qualified stop/run domain");
-    NativeAXADPCMState result;
-    result.src_select=Half(wire+8);result.coefficient_select=Half(wire+10);
-    result.running=status!=0;result.voice_type=Half(wire+0x12);
-    result.loop_flag=Half(wire+0x6e);result.loop_nibble=Word(wire+0x72);
-    result.end_nibble=Word(wire+0x76);result.current_nibble=Word(wire+0x7a);
-    for(unsigned i=0;i<8;++i)for(unsigned j=0;j<2;++j)
-        result.coefficients[i][j]=SignedHalf(wire + 0x7e + (i*2+j)*2);
-    result.gain=Half(wire+0x9e);result.predictor_scale=Half(wire+0xa0)&0x7f;
-    result.history1=SignedHalf(wire+0xa2);result.history2=SignedHalf(wire+0xa4);
-    result.ratio=Word(wire+0xa6);result.fraction=Half(wire+0xaa);
-    for(unsigned i=0;i<4;++i)result.src_history[i]=SignedHalf(wire+0xac+i*2);
-    result.loop_predictor_scale=Half(wire+0xb4)&0x7f;
-    result.loop_history1=SignedHalf(wire+0xb6);result.loop_history2=SignedHalf(wire+0xb8);
-    return result;
-}
 NativeAXADPCMState ReadNativeAXADPCMState(NativeDSPMemoryEndpoint endpoint,std::uint32_t address) {
     std::array<unsigned char,320> wire{};DSPBackendReadMemory(endpoint,address,wire.data(),wire.size());
-    return ParseNativeAXADPCMState(wire.data());
+    if(Half(wire.data()+0x70)!=0)
+        throw std::logic_error("AX sample format is not DSP ADPCM");
+    const auto status=Half(wire.data()+0x10);
+    if(status>1)throw std::logic_error("AX voice state is outside the qualified stop/run domain");
+    NativeAXADPCMState result;
+    result.src_select=Half(wire.data()+8);result.coefficient_select=Half(wire.data()+10);
+    result.running=status!=0;result.voice_type=Half(wire.data()+0x12);
+    result.loop_flag=Half(wire.data()+0x6e);result.loop_nibble=Word(wire.data()+0x72);
+    result.end_nibble=Word(wire.data()+0x76);result.current_nibble=Word(wire.data()+0x7a);
+    for(unsigned i=0;i<8;++i)for(unsigned j=0;j<2;++j)
+        result.coefficients[i][j]=SignedHalf(wire.data() + 0x7e + (i*2+j)*2);
+    result.gain=Half(wire.data()+0x9e);result.predictor_scale=Half(wire.data()+0xa0)&0x7f;
+    result.history1=SignedHalf(wire.data()+0xa2);result.history2=SignedHalf(wire.data()+0xa4);
+    result.ratio=Word(wire.data()+0xa6);result.fraction=Half(wire.data()+0xaa);
+    for(unsigned i=0;i<4;++i)result.src_history[i]=SignedHalf(wire.data()+0xac+i*2);
+    result.loop_predictor_scale=Half(wire.data()+0xb4)&0x7f;
+    result.loop_history1=SignedHalf(wire.data()+0xb6);result.loop_history2=SignedHalf(wire.data()+0xb8);
+    return result;
 }
 NativeAXRawADPCMBlock DecodeNativeAXRawADPCM(NativeDSPMemoryEndpoint endpoint,
                                            const NativeAXADPCMState& input,std::size_t limit) {

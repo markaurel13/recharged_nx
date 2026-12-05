@@ -90,7 +90,6 @@ struct NativeAXPreparedVoiceFrame {
     std::array<std::int16_t, 96> resampled{}, enveloped{}, filtered{};
     NativeAXRemoteVoice remote{};
     bool remote_enabled{};
-    std::uint16_t active_buses_mask{};
     std::uint32_t decoded_samples{};
     std::uint16_t loops{};
     bool was_running{}, end_reached{};

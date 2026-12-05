@@ -47,14 +47,8 @@ void ServiceMovieHardware() {
     // by its source callback afterwards. This delivers actual pending causes;
     // it never calls an AX/THP source callback or modifies source flags.
     if (service_device) service_device(device_context);
-#if defined(__SWITCH__)
-    for (int i = 0; i < 24 && platform::ServiceNativeAI(); ++i) {
-        if (service_device) service_device(device_context);
-    }
-#else
     platform::ServiceNativeAI();
     if (service_device) service_device(device_context);
-#endif
     // One exact owner, never a replacement SDK registration. VI remains
     // serviced by the SDK after this endpoint returns.
     if (service_input) service_input();

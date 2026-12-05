@@ -17,143 +17,9 @@
 #include <thread>
 #include <vector>
 
-#if defined(__SWITCH__)
-#include <malloc.h>
-extern "C" {
-#include <switch/arm/cache.h>
-#include <switch/kernel/svc.h>
-#include <switch/services/audout.h>
-}
-#endif
-
 namespace {
 using mscharged::platform::NativeInterruptGuard;
 using mscharged::platform::NativeInterruptRead;
-
-#if defined(__SWITCH__)
-constexpr int kSwitchOutFreq = 48000;
-constexpr int kSwitchOutChannels = 2;
-constexpr int kSwitchOutFrames = 960;
-constexpr int kSwitchOutBytes = kSwitchOutFrames * kSwitchOutChannels * 2;
-constexpr std::size_t kSwitchOutAlignedBytes = 4096;
-constexpr int kSwitchOutBuffers = 4;
-
-struct SwitchAudout {
-    AudioOutBuffer buffers[kSwitchOutBuffers]{};
-    void* raw_bufs[kSwitchOutBuffers]{};
-    std::thread worker;
-    std::atomic<bool> stop{false};
-    std::atomic<bool> paused{true};
-    std::atomic<std::uint64_t> drained_bytes{0};
-    bool initialized{false};
-    SDL_AudioStream* stream{nullptr};
-
-    void FillAndSubmit(AudioOutBuffer* buf) noexcept {
-        if (paused.load(std::memory_order_acquire)) {
-            std::memset(buf->buffer, 0, kSwitchOutBytes);
-        } else {
-            int got = SDL_GetAudioStreamData(stream, buf->buffer, kSwitchOutBytes);
-            if (got < 0) got = 0;
-            if (got < kSwitchOutBytes) {
-                std::memset(static_cast<u8*>(buf->buffer) + got, 0,
-                            static_cast<std::size_t>(kSwitchOutBytes - got));
-            }
-            drained_bytes.fetch_add(static_cast<std::uint64_t>(kSwitchOutBytes),
-                                    std::memory_order_relaxed);
-        }
-        buf->data_size = kSwitchOutBytes;
-        buf->data_offset = 0;
-        armDCacheFlush(buf->buffer, kSwitchOutBytes);
-        audoutAppendAudioOutBuffer(buf);
-    }
-
-    void ThreadLoop() noexcept {
-        u64 cores = 0;
-        if (R_SUCCEEDED(svcGetInfo(&cores, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0))) {
-            cores &= 0x7;
-            if (cores & (1u << 2)) {
-                svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2B);
-                svcSetThreadCoreMask(CUR_THREAD_HANDLE, 2, static_cast<u32>(cores));
-            }
-        }
-        for (int i = 0; i < kSwitchOutBuffers; ++i) {
-            std::memset(buffers[i].buffer, 0, kSwitchOutBytes);
-            armDCacheFlush(buffers[i].buffer, kSwitchOutBytes);
-            audoutAppendAudioOutBuffer(&buffers[i]);
-        }
-        while (!stop.load(std::memory_order_acquire)) {
-            AudioOutBuffer* released = nullptr;
-            u32 count = 0;
-            const Result rc = audoutWaitPlayFinish(&released, &count, 100000000ULL);
-            if (R_SUCCEEDED(rc) && count > 0 && released) {
-                FillAndSubmit(released);
-                while (!stop.load(std::memory_order_acquire)) {
-                    AudioOutBuffer* next = nullptr;
-                    u32 ncount = 0;
-                    if (R_FAILED(audoutGetReleasedAudioOutBuffer(&next, &ncount)) ||
-                        ncount == 0 || !next) {
-                        break;
-                    }
-                    FillAndSubmit(next);
-                }
-            }
-        }
-    }
-
-    bool Start(SDL_AudioStream* s) noexcept {
-        if (initialized) return true;
-        if (R_FAILED(audoutInitialize())) return false;
-        if (R_FAILED(audoutStartAudioOut())) {
-            audoutExit();
-            return false;
-        }
-        for (int i = 0; i < kSwitchOutBuffers; ++i) {
-            raw_bufs[i] = memalign(0x1000, kSwitchOutAlignedBytes);
-            if (!raw_bufs[i]) {
-                for (int j = 0; j < i; ++j) {
-                    std::free(raw_bufs[j]);
-                    raw_bufs[j] = nullptr;
-                }
-                audoutStopAudioOut();
-                audoutExit();
-                return false;
-            }
-            std::memset(raw_bufs[i], 0, kSwitchOutAlignedBytes);
-            buffers[i] = {};
-            buffers[i].buffer = raw_bufs[i];
-            buffers[i].buffer_size = kSwitchOutAlignedBytes;
-            buffers[i].data_size = kSwitchOutBytes;
-            buffers[i].data_offset = 0;
-        }
-        stream = s;
-        stop.store(false, std::memory_order_release);
-        paused.store(true, std::memory_order_release);
-        drained_bytes.store(0, std::memory_order_relaxed);
-        initialized = true;
-        worker = std::thread([this] { ThreadLoop(); });
-        return true;
-    }
-
-    void SetPaused(bool p) noexcept {
-        paused.store(p, std::memory_order_release);
-    }
-
-    void Shutdown() noexcept {
-        if (!initialized) return;
-        stop.store(true, std::memory_order_release);
-        if (worker.joinable()) worker.join();
-        audoutStopAudioOut();
-        audoutExit();
-        for (int i = 0; i < kSwitchOutBuffers; ++i) {
-            std::free(raw_bufs[i]);
-            raw_bufs[i] = nullptr;
-            buffers[i] = {};
-        }
-        stream = nullptr;
-        initialized = false;
-    }
-};
-#endif
 
 struct AIState {
     std::mutex mutex;
@@ -202,9 +68,6 @@ struct AIState {
     bool held{};
     std::uint64_t hold_start_ns{};
     mscharged::platform::NativeAIDeliveryStatus delivery{};
-#if defined(__SWITCH__)
-    SwitchAudout audout{};
-#endif
     float output_gain{1.0f};
     char error[256]{};
 };
@@ -225,11 +88,7 @@ int Frequency(u32 rate) { return rate == AI_SAMPLERATE_32KHZ ? 32000 : 48000; }
 // owner safe points; the output keeps this much transferred PCM beyond one
 // device pull and one DMA block so a short owner delay is not audible. It also
 // bounds DMA catch-up after a longer host stall.
-#if defined(__SWITCH__)
-constexpr std::uint64_t kDeliveryAllowanceNs = 100000000;
-#else
 constexpr std::uint64_t kDeliveryAllowanceNs = 12000000;
-#endif
 std::uint64_t AllowanceCells(int frequency) {
     return (kDeliveryAllowanceNs * std::uint64_t(frequency) / 1000000000ull + 7) / 8;
 }
@@ -346,16 +205,8 @@ void StartOutputIfReady(AIState& state, SDL_AudioStream* stream) noexcept {
     // Query it rather than assuming input bytes are immediately playable.
     SDL_AudioSpec input{}, output{}, device{};
     int device_frames = 0;
-#if defined(__SWITCH__)
-    const bool formats = SDL_GetAudioStreamFormat(stream, &input, &output);
-    if (formats) {
-        device = output;
-        device_frames = kSwitchOutFrames;
-    }
-#else
     const bool formats = SDL_GetAudioStreamFormat(stream, &input, &output) &&
         SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream), &device, &device_frames);
-#endif
     const int available = formats ? SDL_GetAudioStreamAvailable(stream) : -1;
     if (!formats || available < 0 || input.freq <= 0 || output.freq <= 0 ||
         device.freq <= 0 || device_frames <= 0 || SDL_AUDIO_FRAMESIZE(output) <= 0) {
@@ -379,16 +230,12 @@ void StartOutputIfReady(AIState& state, SDL_AudioStream* stream) noexcept {
         state.output.ready_output_frames_at_start = ready;
         state.output.transferred_input_frames_at_start = (state.transferred_cells - state.output_start_cells) * 8;
     }
-#if defined(__SWITCH__)
-    state.audout.SetPaused(false);
-#else
     if (!SDL_ResumeAudioStreamDevice(stream)) {
         std::lock_guard lock(state.mutex);
         state.running = false;
         std::snprintf(state.error, sizeof(state.error), "AI output device resume: %s", SDL_GetError());
         return;
     }
-#endif
     std::lock_guard lock(state.mutex);
     state.output_started = true;
     state.output.device_start_ns = SDL_GetTicksNS();
@@ -407,7 +254,7 @@ std::size_t Transfer(AIState& state, SDL_AudioStream* stream, bool* blocked = nu
     {
         std::lock_guard lock(state.mutex);
         if (!state.initialized || !state.running || state.callback_active) return 0;
-        const auto elapsed = (now > state.clock_epoch) ? (now - state.clock_epoch) : std::uint64_t{0};
+        const auto elapsed = now - state.clock_epoch;
         const auto frames = (elapsed / 1000000000ull) * Frequency(state.rate) +
                             (elapsed % 1000000000ull) * Frequency(state.rate) / 1000000000ull;
         const auto due = frames / 8;
@@ -435,7 +282,7 @@ std::size_t Transfer(AIState& state, SDL_AudioStream* stream, bool* blocked = nu
                 if (due > state.epoch_cells + limit) {
                     const auto skip = due - state.epoch_cells - limit;
                     state.epoch_cells += skip;
-                    state.delivery.skipped_cells += skip;
+                    if (state.observing) state.delivery.skipped_cells += skip;
                 }
                 if (state.observing)
                     state.delivery.maximum_hold_ns = std::max(state.delivery.maximum_hold_ns, now - state.hold_start_ns);
@@ -460,15 +307,11 @@ std::size_t Transfer(AIState& state, SDL_AudioStream* stream, bool* blocked = nu
                 state.last_hash = Hash(packet->Data(), state.fifo.size());
                 ++state.retained;
                 ++state.submitted;
-#if defined(__SWITCH__)
-                ClassifyBlock(state, packet->Data(), state.fifo.size());
-#else
                 if (state.observing) ClassifyBlock(state, packet->Data(), state.fifo.size());
-#endif
                 if (state.pending && deliverable) {
                     state.held = true;
                     state.hold_start_ns = now;
-                    ++state.delivery.held_boundaries;
+                    if (state.observing) ++state.delivery.held_boundaries;
                     break;
                 }
                 LatchNext(state, ClockTime(state));
@@ -511,10 +354,6 @@ void SDLCALL Feed(void* userdata, SDL_AudioStream* stream, int additional, int t
     // real elapsed DMA transfers enter SDL; demand never repeats a buffer.
     bool blocked = false;
     const auto queued = Transfer(state, stream, &blocked);
-    if (queued < static_cast<std::size_t>(std::max(additional, 0))) {
-        std::lock_guard lock(state.mutex);
-        ++state.delivery.sdl_short_pulls;
-    }
     if (state.observing.load(std::memory_order_relaxed)) {
         // SDL holds its recursive stream lock for this callback. Demand left
         // unsatisfied here becomes device silence; it is observed, not filled.
@@ -555,14 +394,9 @@ SDL_AudioStream* Stop(AIState& state) {
         stream = state.stream;
     }
     if (stream) {
-#if defined(__SWITCH__)
-        state.audout.SetPaused(true);
-        if (!SDL_ClearAudioStream(stream)) throw SDLError("AI audio DMA stop/drain failed");
-#else
         const bool paused = SDL_PauseAudioStreamDevice(stream);
         const bool cleared = SDL_ClearAudioStream(stream);
         if (!paused || !cleared) throw SDLError("AI audio DMA stop/drain failed");
-#endif
     }
     return stream;
 }
@@ -584,38 +418,6 @@ extern "C" void AIInit(u8*) {
         std::lock_guard lock(state.mutex);
         if (state.initialized) return;
     }
-#if defined(__SWITCH__)
-    const SDL_AudioSpec src{SDL_AUDIO_S16, 2, Frequency(AI_SAMPLERATE_32KHZ)};
-    const SDL_AudioSpec dst{SDL_AUDIO_S16, kSwitchOutChannels, kSwitchOutFreq};
-    auto* stream = SDL_CreateAudioStream(&src, &dst);
-    if (!stream) throw SDLError("AI audio stream creation failed");
-    if (!SDL_SetAudioStreamGetCallback(stream, Feed, &state)) {
-        const auto error = SDLError("AI audio stream callback setup failed");
-        SDL_DestroyAudioStream(stream);
-        throw error;
-    }
-    const int channel_map[2]{1, 0};
-    if (!SDL_SetAudioStreamInputChannelMap(stream, channel_map, 2)) {
-        const auto error = SDLError("AI hardware stereo channel mapping failed");
-        SDL_DestroyAudioStream(stream);
-        throw error;
-    }
-    float gain;
-    { std::lock_guard lock(state.mutex); gain = state.output_gain; }
-    if (gain != 1.0f && !SDL_SetAudioStreamGain(stream, gain)) {
-        const auto error = SDLError("AI host output volume failed");
-        SDL_DestroyAudioStream(stream);
-        throw error;
-    }
-    if (!state.audout.Start(stream)) {
-        SDL_DestroyAudioStream(stream);
-        throw std::runtime_error("AI Switch audout initialization failed");
-    }
-    std::lock_guard lock(state.mutex);
-    state.stream = stream;
-    state.owner = std::this_thread::get_id();
-    state.audio_reference = false;
-#else
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) throw SDLError("AI SDL audio initialization failed");
     const SDL_AudioSpec spec{SDL_AUDIO_S16, 2, Frequency(AI_SAMPLERATE_32KHZ)};
     auto* stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, Feed, &state);
@@ -643,7 +445,6 @@ extern "C" void AIInit(u8*) {
     state.stream = stream;
     state.owner = std::this_thread::get_id();
     state.audio_reference = true;
-#endif
     state.initialized = true;
     state.running = false;
     state.pending = false;
@@ -780,42 +581,6 @@ bool ServiceNativeAI() {
         stream = state.stream;
     }
     Transfer(state, stream);
-#if defined(__SWITCH__)
-    {
-        static std::uint64_t s_lastSub = 0, s_lastShort = 0, s_lastSkip = 0, s_lastHeld = 0;
-        static std::uint64_t s_lastSilent = 0, s_lastDrained = 0, s_lastPrintNs = 0, s_calls = 0;
-        if (++s_calls % 240 == 0) {
-            SDL_AudioSpec dev{};
-            const int qBytes = stream ? SDL_GetAudioStreamAvailable(stream) : -1;
-            const bool hasFmt = stream && SDL_GetAudioStreamFormat(stream, nullptr, &dev);
-            const auto nowNs = SDL_GetTicksNS();
-            const auto drained = state.audout.drained_bytes.load(std::memory_order_relaxed);
-            std::lock_guard lock(state.mutex);
-            if (state.running) {
-                auto delta = [](std::uint64_t cur, std::uint64_t& prev) -> unsigned long long {
-                    const auto d = cur >= prev ? (cur - prev) : cur;
-                    prev = cur;
-                    return static_cast<unsigned long long>(d);
-                };
-                const double wallMs = s_lastPrintNs && nowNs > s_lastPrintNs
-                    ? double(nowNs - s_lastPrintNs) / 1e6 : 0.0;
-                s_lastPrintNs = nowNs;
-                std::fprintf(stderr,
-                    "[ai-perf] rate=%uHz dev=%dHz/%df dmaLen=%u wall=%.0fms sub=+%llu short=+%llu skip=+%llu held=+%llu silent=+%llu drained=+%lluB avail=%dB maxGap=%.1fms\n",
-                    Frequency(state.rate), hasFmt ? dev.freq : 0, kSwitchOutFrames,
-                    state.active_length, wallMs,
-                    delta(state.submitted, s_lastSub),
-                    delta(state.delivery.sdl_short_pulls, s_lastShort),
-                    delta(state.delivery.skipped_cells, s_lastSkip),
-                    delta(state.delivery.held_boundaries, s_lastHeld),
-                    delta(state.delivery.silent_blocks, s_lastSilent),
-                    delta(drained, s_lastDrained),
-                    qBytes, double(state.maximum_service_gap) / 1e6);
-                state.maximum_service_gap = 0;
-            }
-        }
-    }
-#endif
     {
         std::lock_guard lock(state.mutex);
         if (!state.initialized) return false;
@@ -915,20 +680,13 @@ NativeAIStatus GetNativeAIStatus() {
     }
     if (stream) {
         SDL_AudioSpec input{}, device{};
-#if defined(__SWITCH__)
-        if (!SDL_GetAudioStreamFormat(stream, &input, &device))
-            throw SDLError("AI device format query failed");
-        status.device_frames = kSwitchOutFrames;
-        status.device_id = 1;
-#else
         if (!SDL_GetAudioStreamFormat(stream, &input, nullptr) ||
             !SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream), &device, &status.device_frames))
             throw SDLError("AI device format query failed");
-        status.device_id = SDL_GetAudioStreamDevice(stream);
-#endif
         status.input_frequency = input.freq;
         status.device_frequency = device.freq;
         status.queued_input_bytes = SDL_GetAudioStreamQueued(stream);
+        status.device_id = SDL_GetAudioStreamDevice(stream);
         int channels = 0;
         int* mapping = SDL_GetAudioStreamInputChannelMap(stream, &channels);
         status.maps_right_left_to_left_right = mapping && channels == 2 && mapping[0] == 1 && mapping[1] == 0;
@@ -1028,9 +786,6 @@ void ShutdownNativeAI() {
     std::exception_ptr stop_error;
     try { Stop(state); }
     catch (...) { stop_error = std::current_exception(); }
-#if defined(__SWITCH__)
-    state.audout.Shutdown();
-#endif
     if (stream) {
         SDL_SetAudioStreamGetCallback(stream, nullptr, nullptr);
         // Pinned SDL_DestroyAudioStream does not release its custom channel

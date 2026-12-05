@@ -16,7 +16,6 @@ struct NativeAXADPCMState {
     std::array<std::int16_t,4> src_history{};
     bool running{};
 };
-NativeAXADPCMState ParseNativeAXADPCMState(const unsigned char* wire);
 NativeAXADPCMState ReadNativeAXADPCMState(NativeDSPMemoryEndpoint endpoint,
                                        std::uint32_t parameter_block_address);
 struct NativeAXRawADPCMBlock {
