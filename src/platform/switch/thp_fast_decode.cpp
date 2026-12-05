@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <arm_neon.h>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -352,126 +353,125 @@ inline bool DecodeBlock(FastBitReader& br, DecodeContext& ctx, size_t compIdx, i
     return true;
 }
 
-inline uint8_t ClampU8(float v) noexcept {
-    return v <= 0.0f ? 0 : (v >= 255.0f ? 255 : static_cast<uint8_t>(v));
+inline void Transpose4x4(float32x4_t& r0, float32x4_t& r1, float32x4_t& r2, float32x4_t& r3) noexcept {
+    const float32x4x2_t t0 = vtrnq_f32(r0, r1);
+    const float32x4x2_t t1 = vtrnq_f32(r2, r3);
+    r0 = vcombine_f32(vget_low_f32(t0.val[0]), vget_low_f32(t1.val[0]));
+    r1 = vcombine_f32(vget_low_f32(t0.val[1]), vget_low_f32(t1.val[1]));
+    r2 = vcombine_f32(vget_high_f32(t0.val[0]), vget_high_f32(t1.val[0]));
+    r3 = vcombine_f32(vget_high_f32(t0.val[1]), vget_high_f32(t1.val[1]));
 }
 
-inline void TransformRow(const int16_t* c, const float* q, float* out) noexcept {
-    size_t extent = 8;
-    while (extent > 0 && c[extent - 1] == 0) --extent;
+inline void Aan1D4(float32x4_t x0, float32x4_t x1, float32x4_t x2, float32x4_t x3,
+                   float32x4_t x4, float32x4_t x5, float32x4_t x6, float32x4_t x7,
+                   float32x4_t& y0, float32x4_t& y1, float32x4_t& y2, float32x4_t& y3,
+                   float32x4_t& y4, float32x4_t& y5, float32x4_t& y6, float32x4_t& y7) noexcept {
+    const float32x4_t vSqrt2 = vdupq_n_f32(kSqrt2);
+    const float32x4_t vC2 = vdupq_n_f32(kC2);
+    const float32x4_t vC2P6 = vdupq_n_f32(kC2PlusC6);
+    const float32x4_t vC2M6 = vdupq_n_f32(kC2MinusC6);
 
-    if (extent <= 1) {
-        const float v = static_cast<float>(c[0]) * q[0];
-        for (int i = 0; i < 8; ++i) out[i] = v;
-        return;
-    }
-    if (extent == 2) {
-        const float dc = static_cast<float>(c[0]) * q[0];
-        const float ac = static_cast<float>(c[1]) * q[1];
-        const float a1 = std::fma(ac, kC2, -ac);
-        const float a2 = std::fma(ac, kSqrt2, -a1);
-        const float a3 = std::fma(-ac, kC6, a2);
-        out[0] = dc + ac;
-        out[1] = dc + a1;
-        out[2] = dc + a2;
-        out[3] = dc - a3;
-        out[4] = dc + a3;
-        out[5] = dc - a2;
-        out[6] = dc - a1;
-        out[7] = dc - ac;
-        return;
-    }
+    const float32x4_t sum04 = vaddq_f32(x0, x4);
+    const float32x4_t dif04 = vsubq_f32(x0, x4);
+    const float32x4_t sum26 = vaddq_f32(x2, x6);
+    const float32x4_t dif26 = vsubq_f32(x2, x6);
+    const float32x4_t rot = vfmsq_f32(vnegq_f32(sum26), dif26, vSqrt2);
 
-    const float x0 = static_cast<float>(c[0]) * q[0];
-    const float x1 = static_cast<float>(c[1]) * q[1];
-    const float x2 = static_cast<float>(c[2]) * q[2];
-    const float x3 = static_cast<float>(c[3]) * q[3];
-    const float x4 = static_cast<float>(c[4]) * q[4];
-    const float x5 = static_cast<float>(c[5]) * q[5];
-    const float x6 = static_cast<float>(c[6]) * q[6];
-    const float x7 = static_cast<float>(c[7]) * q[7];
+    const float32x4_t e0 = vaddq_f32(sum04, sum26);
+    const float32x4_t e1 = vaddq_f32(dif04, rot);
+    const float32x4_t e2 = vsubq_f32(dif04, rot);
+    const float32x4_t e3 = vsubq_f32(sum04, sum26);
 
-    const float sum04 = x0 + x4;
-    const float dif04 = x0 - x4;
-    const float sum26 = x2 + x6;
-    const float dif26 = x2 - x6;
-    const float rot = std::fma(dif26, kSqrt2, -sum26);
-    const float e0 = sum04 + sum26;
-    const float e1 = dif04 + rot;
-    const float e2 = dif04 - rot;
-    const float e3 = sum04 - sum26;
+    const float32x4_t z10 = vsubq_f32(x5, x3);
+    const float32x4_t z11 = vaddq_f32(x1, x7);
+    const float32x4_t z12 = vsubq_f32(x1, x7);
+    const float32x4_t z13 = vaddq_f32(x5, x3);
+    const float32x4_t o7 = vaddq_f32(z11, z13);
+    const float32x4_t z5 = vmulq_f32(vaddq_f32(z10, z12), vC2);
+    const float32x4_t o6 = vsubq_f32(vfmsq_f32(z5, z10, vC2P6), o7);
+    const float32x4_t o5 = vsubq_f32(vmulq_f32(vsubq_f32(z11, z13), vSqrt2), o6);
+    const float32x4_t o4 = vsubq_f32(vfmsq_f32(z5, z12, vC2M6), o5);
 
-    const float z10 = x5 - x3;
-    const float z11 = x1 + x7;
-    const float z12 = x1 - x7;
-    const float z13 = x5 + x3;
-    const float o7 = z11 + z13;
-    const float z5 = (z10 + z12) * kC2;
-    const float o6 = std::fma(-z10, kC2PlusC6, z5) - o7;
-    const float o5 = std::fma(z11 - z13, kSqrt2, -o6);
-    const float o4 = std::fma(-z12, kC2MinusC6, z5) - o5;
+    y0 = vaddq_f32(e0, o7);
+    y1 = vaddq_f32(e1, o6);
+    y2 = vaddq_f32(e2, o5);
+    y3 = vaddq_f32(e3, o4);
+    y4 = vsubq_f32(e3, o4);
+    y5 = vsubq_f32(e2, o5);
+    y6 = vsubq_f32(e1, o6);
+    y7 = vsubq_f32(e0, o7);
+}
 
-    out[0] = e0 + o7;
-    out[1] = e1 + o6;
-    out[2] = e2 + o5;
-    out[3] = e3 + o4;
-    out[4] = e3 - o4;
-    out[5] = e2 - o5;
-    out[6] = e1 - o6;
-    out[7] = e0 - o7;
+inline void StoreNeonRow8(uint8_t* dst, float32x4_t lo, float32x4_t hi) noexcept {
+    const float32x4_t scale = vdupq_n_f32(0.125f);
+    const int32x4_t sLo = vcvtq_s32_f32(vmulq_f32(lo, scale));
+    const int32x4_t sHi = vcvtq_s32_f32(vmulq_f32(hi, scale));
+    const int16x8_t s16 = vcombine_s16(vqmovn_s32(sLo), vqmovn_s32(sHi));
+    const uint8x8_t u8 = vqmovun_s16(s16);
+    vst1_u8(dst, u8);
 }
 
 inline void InverseDctAndWriteTiled8x8(const int16_t* coeffs, const QuantizationTable& qt, uint8_t* output,
                                        size_t tilesPerRow, uint16_t blockX, uint16_t blockY) noexcept {
-    float ws[64];
-    for (int r = 0; r < 8; ++r) {
-        TransformRow(coeffs + r * 8, qt.values + r * 8, ws + r * 8);
-    }
+    // Load 8x8 int16 coefficients -> 2 halves of 8 float32x4_t (columns 0..3 and 4..7), dequantize
+    float32x4_t l0, l1, l2, l3, l4, l5, l6, l7;
+    float32x4_t r0, r1, r2, r3, r4, r5, r6, r7;
+    auto loadRow = [&](int r, float32x4_t& lo, float32x4_t& hi) {
+        const int16x8_t c16 = vld1q_s16(coeffs + r * 8);
+        lo = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(c16))), vld1q_f32(qt.values + r * 8));
+        hi = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(c16))), vld1q_f32(qt.values + r * 8 + 4));
+    };
+    loadRow(0, l0, r0);
+    loadRow(1, l1, r1);
+    loadRow(2, l2, r2);
+    loadRow(3, l3, r3);
+    loadRow(4, l4, r4);
+    loadRow(5, l5, r5);
+    loadRow(6, l6, r6);
+    loadRow(7, l7, r7);
+
+    // Transpose top-left/bottom-left & top-right/bottom-right so l0..l7 hold columns 0..7 for rows 0..3
+    // and r0..r7 hold columns 0..7 for rows 4..7
+    Transpose4x4(l0, l1, l2, l3);
+    Transpose4x4(l4, l5, l6, l7);
+    Transpose4x4(r0, r1, r2, r3);
+    Transpose4x4(r4, r5, r6, r7);
+    // Now l0..l3 = cols 0..3 of rows 0..3; l4..l7 = cols 0..3 of rows 4..7
+    //     r0..r3 = cols 4..7 of rows 0..3; r4..r7 = cols 4..7 of rows 4..7
+    // 1D row IDCT on rows 0..3 (inputs: l0..l3, r0..r3) and rows 4..7 (inputs: l4..l7, r4..r7)
+    float32x4_t tl0, tl1, tl2, tl3, tr0, tr1, tr2, tr3;
+    float32x4_t bl0, bl1, bl2, bl3, br0, br1, br2, br3;
+    Aan1D4(l0, l1, l2, l3, r0, r1, r2, r3, tl0, tl1, tl2, tl3, tr0, tr1, tr2, tr3);
+    Aan1D4(l4, l5, l6, l7, r4, r5, r6, r7, bl0, bl1, bl2, bl3, br0, br1, br2, br3);
+
+    // Transpose back so tl0..tl3, bl0..bl3 are rows 0..7 of cols 0..3; tr0..tr3, br0..br3 are rows 0..7 of cols 4..7
+    Transpose4x4(tl0, tl1, tl2, tl3);
+    Transpose4x4(tr0, tr1, tr2, tr3);
+    Transpose4x4(bl0, bl1, bl2, bl3);
+    Transpose4x4(br0, br1, br2, br3);
+
+    // Column IDCT on cols 0..3 (tl0..tl3, bl0..bl3) and cols 4..7 (tr0..tr3, br0..br3), adding kOutputBias to row 0
+    const float32x4_t bias = vdupq_n_f32(kOutputBias);
+    float32x4_t outL0, outL1, outL2, outL3, outL4, outL5, outL6, outL7;
+    float32x4_t outR0, outR1, outR2, outR3, outR4, outR5, outR6, outR7;
+    Aan1D4(vaddq_f32(tl0, bias), tl1, tl2, tl3, bl0, bl1, bl2, bl3,
+           outL0, outL1, outL2, outL3, outL4, outL5, outL6, outL7);
+    Aan1D4(vaddq_f32(tr0, bias), tr1, tr2, tr3, br0, br1, br2, br3,
+           outR0, outR1, outR2, outR3, outR4, outR5, outR6, outR7);
 
     const size_t tileTop = static_cast<size_t>(blockY >> 2) * tilesPerRow + (blockX >> 3);
     const size_t tileBot = tileTop + tilesPerRow;
     uint8_t* dstTop = output + tileTop * 32u;
     uint8_t* dstBot = output + tileBot * 32u;
 
-    for (int c = 0; c < 8; ++c) {
-        const float x0 = ws[0 * 8 + c];
-        const float x1 = ws[1 * 8 + c];
-        const float x2 = ws[2 * 8 + c];
-        const float x3 = ws[3 * 8 + c];
-        const float x4 = ws[4 * 8 + c];
-        const float x5 = ws[5 * 8 + c];
-        const float x6 = ws[6 * 8 + c];
-        const float x7 = ws[7 * 8 + c];
-
-        const float sum04 = (x0 + x4) + kOutputBias;
-        const float dif04 = (x0 - x4) + kOutputBias;
-        const float sum26 = x2 + x6;
-        const float dif26 = x2 - x6;
-        const float rot = std::fma(dif26, kSqrt2, -sum26);
-        const float e0 = sum04 + sum26;
-        const float e1 = dif04 + rot;
-        const float e2 = dif04 - rot;
-        const float e3 = sum04 - sum26;
-
-        const float z10 = x5 - x3;
-        const float z11 = x1 + x7;
-        const float z12 = x1 - x7;
-        const float z13 = x5 + x3;
-        const float o7 = z11 + z13;
-        const float z5 = (z10 + z12) * kC2;
-        const float o6 = std::fma(-z10, kC2PlusC6, z5) - o7;
-        const float o5 = std::fma(z11 - z13, kSqrt2, -o6);
-        const float o4 = std::fma(-z12, kC2MinusC6, z5) - o5;
-
-        dstTop[0 * 8 + c] = ClampU8((e0 + o7) * 0.125f);
-        dstTop[1 * 8 + c] = ClampU8((e1 + o6) * 0.125f);
-        dstTop[2 * 8 + c] = ClampU8((e2 + o5) * 0.125f);
-        dstTop[3 * 8 + c] = ClampU8((e3 + o4) * 0.125f);
-        dstBot[0 * 8 + c] = ClampU8((e3 - o4) * 0.125f);
-        dstBot[1 * 8 + c] = ClampU8((e2 - o5) * 0.125f);
-        dstBot[2 * 8 + c] = ClampU8((e1 - o6) * 0.125f);
-        dstBot[3 * 8 + c] = ClampU8((e0 - o7) * 0.125f);
-    }
+    StoreNeonRow8(dstTop + 0 * 8, outL0, outR0);
+    StoreNeonRow8(dstTop + 1 * 8, outL1, outR1);
+    StoreNeonRow8(dstTop + 2 * 8, outL2, outR2);
+    StoreNeonRow8(dstTop + 3 * 8, outL3, outR3);
+    StoreNeonRow8(dstBot + 0 * 8, outL4, outR4);
+    StoreNeonRow8(dstBot + 1 * 8, outL5, outR5);
+    StoreNeonRow8(dstBot + 2 * 8, outL6, outR6);
+    StoreNeonRow8(dstBot + 3 * 8, outL7, outR7);
 }
 
 int32_t FastDecodeVideo(const void* file, size_t fileSize, void* tileY, size_t sizeY, void* tileU, size_t sizeU,
