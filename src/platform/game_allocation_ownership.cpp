@@ -266,12 +266,13 @@ struct Registry
     void InvalidateArrayResolveRange(std::uintptr_t address, std::size_t bytes) noexcept
     {
         if (!bytes) return;
+        const std::uintptr_t end = address + bytes;
         for (auto& slot : array_resolve_cache)
         {
-            if (slot.epoch == array_resolve_epoch &&
-                Overlaps(slot.address, slot.span.bytes ? slot.span.bytes : 1u, address, bytes))
+            if (slot.epoch == array_resolve_epoch)
             {
-                slot.epoch = 0;
+                const std::size_t sBytes = slot.span.bytes ? slot.span.bytes : 1u;
+                if (slot.address < end && address < slot.address + sBytes) slot.epoch = 0;
             }
         }
     }
