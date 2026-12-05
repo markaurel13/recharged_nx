@@ -286,7 +286,7 @@ std::size_t Transfer(AIState& state, SDL_AudioStream* stream, bool* blocked = nu
                 if (due > state.epoch_cells + limit) {
                     const auto skip = due - state.epoch_cells - limit;
                     state.epoch_cells += skip;
-                    if (state.observing) state.delivery.skipped_cells += skip;
+                    state.delivery.skipped_cells += skip;
                 }
                 if (state.observing)
                     state.delivery.maximum_hold_ns = std::max(state.delivery.maximum_hold_ns, now - state.hold_start_ns);
@@ -315,7 +315,7 @@ std::size_t Transfer(AIState& state, SDL_AudioStream* stream, bool* blocked = nu
                 if (state.pending && deliverable) {
                     state.held = true;
                     state.hold_start_ns = now;
-                    if (state.observing) ++state.delivery.held_boundaries;
+                    ++state.delivery.held_boundaries;
                     break;
                 }
                 LatchNext(state, ClockTime(state));
@@ -358,6 +358,10 @@ void SDLCALL Feed(void* userdata, SDL_AudioStream* stream, int additional, int t
     // real elapsed DMA transfers enter SDL; demand never repeats a buffer.
     bool blocked = false;
     const auto queued = Transfer(state, stream, &blocked);
+    if (queued < static_cast<std::size_t>(std::max(additional, 0))) {
+        std::lock_guard lock(state.mutex);
+        ++state.delivery.sdl_short_pulls;
+    }
     if (state.observing.load(std::memory_order_relaxed)) {
         // SDL holds its recursive stream lock for this callback. Demand left
         // unsatisfied here becomes device silence; it is observed, not filled.
@@ -585,6 +589,31 @@ bool ServiceNativeAI() {
         stream = state.stream;
     }
     Transfer(state, stream);
+    {
+        static std::uint64_t s_lastSub = 0, s_lastShort = 0, s_lastSkip = 0, s_lastHeld = 0, s_lastCoal = 0;
+        static std::uint64_t s_calls = 0;
+        if (++s_calls % 120 == 0) {
+            std::lock_guard lock(state.mutex);
+            if (state.running) {
+                const int qBytes = stream ? SDL_GetAudioStreamAvailable(stream) : -1;
+                std::fprintf(stderr,
+                    "[ai-perf] rate=%uHz dmaLen=%u sub=+%llu short=+%llu skip=+%llu held=+%llu coal=+%llu maxGap=%.1fms avail=%dB\n",
+                    Frequency(state.rate), state.active_length,
+                    static_cast<unsigned long long>(state.submitted - s_lastSub),
+                    static_cast<unsigned long long>(state.delivery.sdl_short_pulls - s_lastShort),
+                    static_cast<unsigned long long>(state.delivery.skipped_cells - s_lastSkip),
+                    static_cast<unsigned long long>(state.delivery.held_boundaries - s_lastHeld),
+                    static_cast<unsigned long long>(state.coalesced_edges - s_lastCoal),
+                    double(state.maximum_service_gap) / 1e6, qBytes);
+                s_lastSub = state.submitted;
+                s_lastShort = state.delivery.sdl_short_pulls;
+                s_lastSkip = state.delivery.skipped_cells;
+                s_lastHeld = state.delivery.held_boundaries;
+                s_lastCoal = state.coalesced_edges;
+                state.maximum_service_gap = 0;
+            }
+        }
+    }
     {
         std::lock_guard lock(state.mutex);
         if (!state.initialized) return false;
