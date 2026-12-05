@@ -1,29 +1,21 @@
 diff --git a/lib/gfx/recording.cpp b/lib/gfx/recording.cpp
-index 3fa6676..0afa69e 100644
+index d46ae5a..ca97d64 100644
 --- a/lib/gfx/recording.cpp
 +++ b/lib/gfx/recording.cpp
-@@ -1429,7 +1429,18 @@ uint8_t* reserve_indices(size_t length, size_t alignment, Range& range) {
+@@ -1424,8 +1424,9 @@ uint8_t* reserve_indices(size_t length, size_t alignment, Range& range) {
      return nullptr;
    }
    auto& indices = current_frame_packet().indices;
 -  range = map(indices, length, alignment);
-+  if (alignment != 0) {
-+    const size_t begin = indices.size();
-+    const size_t alignedBegin = AURORA_ALIGN(begin, alignment);
-+    if (alignedBegin > begin) {
-+      indices.append_zeroes(alignedBegin - begin);
-+    }
-+  }
-+  const auto begin = indices.size();
-+  if (length > 0) {
-+    indices.append_uninitialized(length);
-+  }
-+  range = {static_cast<uint32_t>(begin), static_cast<uint32_t>(length)};
-   return indices.data() + range.offset;
+-  return indices.data() + range.offset;
++  uint8_t* out = indices.append_aligned_raw(alignment, length);
++  range = {static_cast<uint32_t>(out - indices.data()), static_cast<uint32_t>(length)};
++  return out;
  }
  
+ Range push_uniform(const uint8_t* data, size_t length) {
 diff --git a/lib/gx/command_processor.cpp b/lib/gx/command_processor.cpp
-index af96f3f..ed8a87e 100644
+index 604e42a..a24ebd0 100644
 --- a/lib/gx/command_processor.cpp
 +++ b/lib/gx/command_processor.cpp
 @@ -30,70 +30,83 @@ namespace {
@@ -197,19 +189,3 @@ index 80577da..a955a29 100644
  
    const RegHandler& reg = kBpRegs[regId];
    if (g_gxState.bpRegValid.test(regId) && cache[regId] == value && !reg.alwaysHandle) {
-diff --git a/lib/internal.hpp b/lib/internal.hpp
-index d1adb6c..8221fb6 100644
---- a/lib/internal.hpp
-+++ b/lib/internal.hpp
-@@ -301,6 +301,11 @@ public:
-     m_length += size;
-   }
- 
-+  void append_uninitialized(size_t size) {
-+    resize(m_length + size, false);
-+    m_length += size;
-+  }
-+
-   void release() {
-     if (m_data != nullptr && m_owned) {
-       free(m_data);
