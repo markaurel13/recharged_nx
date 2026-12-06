@@ -1,0 +1,38 @@
+diff --git a/src/NL/nlMath.cpp b/src/NL/nlMath.cpp
+index 5d6a9ce..1c1bd3f 100644
+--- a/src/NL/nlMath.cpp
++++ b/src/NL/nlMath.cpp
+@@ -36,6 +36,9 @@ float nlSqrt(float x, bool accurate)
+ {
+     if (x > 0.0f)
+     {
++#if defined(__SWITCH__)
++        return std::sqrt(x);
++#else
+         double guess = __frsqrte((double)x);
+         guess = 0.5 * guess * (3.0 - guess * guess * x);
+         if (accurate)
+@@ -44,6 +47,7 @@ float nlSqrt(float x, bool accurate)
+             guess = 0.5 * guess * (3.0 - guess * guess * x);
+         }
+         return (float)(x * guess);
++#endif
+     }
+     else if (x < 0.0)
+     {
+@@ -76,11 +80,15 @@ float nlRecipSqrt(float x, bool accurate)
+     float zero = 0.0f;
+     if (x > zero)
+     {
++#if defined(__SWITCH__)
++        return 1.0f / std::sqrt(x);
++#else
+         float y = __frsqrte(x);
+         y = 0.5f * y * (3.0f - y * y * x);
+         y = 0.5f * y * (3.0f - y * y * x);
+         y = 0.5f * y * (3.0f - y * y * x);
+         return y;
++#endif
+     }
+     else if (x != zero)
+     {
