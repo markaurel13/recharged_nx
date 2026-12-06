@@ -222,9 +222,9 @@ index 3f603a3..600f0db 100644
      }
  
      bool isWarble = sWarbleTexture == source->m_pTemplate->m_hTexture;
-+#if defined(MSCHARGED_TWEAKS)
++#if defined(MSCHARGED_TWEAKS) && !defined(__SWITCH__)
 +    // Performance mode: no heat distortion in matches. Its particles are not
-+    // drawn, so the end of the frame keeps the two frame copies off.
++    // drawn, so the end of the frame keeps the two frame copies off. Keep on Switch.
 +    if (isWarble && mscharged_tweak_performance_match())
 +        return true;
 +#endif
