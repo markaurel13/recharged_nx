@@ -253,8 +253,9 @@ struct Registry
         GameGraphicsArraySpan span{};
         std::uint64_t epoch = 0;
     };
-    ArrayResolveSlot array_resolve_cache[64]{};
+    ArrayResolveSlot array_resolve_cache[1024]{};
     std::uint64_t array_resolve_epoch = 1;
+    std::atomic<std::uint64_t> global_array_resolve_epoch{1};
     void InvalidateArrayResolveCache() noexcept
     {
         if (++array_resolve_epoch == 0)
@@ -262,6 +263,7 @@ struct Registry
             for (auto& slot : array_resolve_cache) slot.epoch = 0;
             array_resolve_epoch = 1;
         }
+        global_array_resolve_epoch.fetch_add(1, std::memory_order_release);
     }
     void InvalidateArrayResolveRange(std::uintptr_t address, std::size_t bytes) noexcept
     {
@@ -275,6 +277,7 @@ struct Registry
                 if (slot.address < end && address < slot.address + sBytes) slot.epoch = 0;
             }
         }
+        global_array_resolve_epoch.fetch_add(1, std::memory_order_release);
     }
     void InvalidateRecordCache() noexcept
     {
@@ -1706,10 +1709,27 @@ void RegisterGameGraphicsArray(const void* pointer, std::size_t bytes)
 GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer)
 {
     const auto address = reinterpret_cast<std::uintptr_t>(pointer);
-    auto& state = State(); std::lock_guard lock(state.mutex);
-    auto& cached = state.array_resolve_cache[(address >> 4) & 63u];
+    auto& state = State();
+    struct LocalArraySlot
+    {
+        std::uintptr_t address = 0;
+        GameGraphicsArraySpan span{};
+        std::uint64_t epoch = 0;
+    };
+    thread_local LocalArraySlot tLocalCache[1024]{};
+    const std::uint64_t epochNow = state.global_array_resolve_epoch.load(std::memory_order_acquire);
+    auto& localSlot = tLocalCache[(address >> 4) & 1023u];
+    if (localSlot.epoch == epochNow && localSlot.address == address)
+        return localSlot.span;
+    std::lock_guard lock(state.mutex);
+    auto& cached = state.array_resolve_cache[(address >> 4) & 1023u];
     if (cached.epoch == state.array_resolve_epoch && cached.address == address)
+    {
+        localSlot.address = address;
+        localSlot.span = cached.span;
+        localSlot.epoch = state.global_array_resolve_epoch.load(std::memory_order_relaxed);
         return cached.span;
+    }
     auto owner = Containing(state, address, 1);
     if (owner == state.records.end()) throw std::invalid_argument("GX array has no real allocation backing");
     auto graphics = ContainingGraphics(owner->second, address, 1);
@@ -1764,6 +1784,9 @@ GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer)
     cached.address = address;
     cached.span = result;
     cached.epoch = state.array_resolve_epoch;
+    localSlot.address = address;
+    localSlot.span = result;
+    localSlot.epoch = state.global_array_resolve_epoch.load(std::memory_order_relaxed);
     return result;
 }
 MemoryAllocator* FindGameAllocationOwner(const void* pointer)
