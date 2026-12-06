@@ -142,7 +142,7 @@ index 0000000..2748c7a
 +bool mscharged_tweak_performance_mode(void);
 +bool mscharged_tweak_performance_match(void);
 +bool mscharged_tweak_performance_frontend(void);
-+void mscharged_tweak_note_title_frame(void);
++bool mscharged_tweak_performance_active_match(void);
 +// Wider view ([display] wider_view, issue #91, a host setting outside the
 +// tweak mask): the shape of the window's picture divided by 16:9 while the
 +// picture fills a window of another shape, 1 otherwise (the game's own view).

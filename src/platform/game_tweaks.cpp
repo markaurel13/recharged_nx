@@ -22,21 +22,6 @@
 #include <thread>
 
 namespace {
-std::atomic<std::int64_t> sLastTitleMs{0};
-
-std::int64_t NowMs() noexcept
-{
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::steady_clock::now().time_since_epoch())
-        .count();
-}
-
-bool IsInTitleWindow() noexcept
-{
-    const std::int64_t last = sLastTitleMs.load(std::memory_order_relaxed);
-    return last != 0 && (NowMs() - last) < 300;
-}
-
 unsigned sEnabled;
 
 // Skip intro: the title screen is passed once per launch.
@@ -603,20 +588,18 @@ void mscharged_tweak_view_middle_span(int horizontal, int move_position, int* po
     *length = (int)(*length * scale);
 }
 
-void mscharged_tweak_note_title_frame(void)
-{
-    sLastTitleMs.store(NowMs(), std::memory_order_relaxed);
-}
-
 bool mscharged_tweak_performance_match(void)
 {
 #if defined(__SWITCH__)
-    // Apply performance_mode in menus/stadium preview once past the Title Screen
-    // ("Press A") so the Title Screen keeps its full ball aura/bloom/particles.
-    return sPerformanceMode && (g_pGame != nullptr || (IsStadiumWorldLoaded() && !IsInTitleWindow()));
+    return sPerformanceMode && (g_pGame != nullptr || IsStadiumWorldLoaded());
 #else
     return sPerformanceMode && g_pGame != nullptr;
 #endif
+}
+
+bool mscharged_tweak_performance_active_match(void)
+{
+    return sPerformanceMode && g_pGame != nullptr;
 }
 
 bool mscharged_tweak_performance_frontend(void)
