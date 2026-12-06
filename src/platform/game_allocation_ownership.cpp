@@ -253,10 +253,12 @@ struct Registry
         GameGraphicsArraySpan span{};
         std::uint64_t epoch = 0;
     };
-    ArrayResolveSlot array_resolve_cache[1024]{};
+    ArrayResolveSlot array_resolve_cache[256]{};
     std::uint64_t array_resolve_epoch = 1;
     std::atomic<std::uint64_t> global_array_resolve_epoch{1};
     std::uint64_t cached_page_mask = 0;
+    std::uintptr_t cached_min_addr = ~std::uintptr_t{0};
+    std::uintptr_t cached_max_addr = 0;
     static std::uint64_t PageMask(std::uintptr_t address, std::size_t bytes) noexcept
     {
         if (!bytes) return 0;
@@ -276,13 +278,31 @@ struct Registry
             array_resolve_epoch = 1;
         }
         cached_page_mask = 0;
+        cached_min_addr = ~std::uintptr_t{0};
+        cached_max_addr = 0;
         global_array_resolve_epoch.fetch_add(1, std::memory_order_release);
     }
     void InvalidateArrayResolveRange(std::uintptr_t address, std::size_t bytes) noexcept
     {
         if (!bytes || cached_page_mask == 0) return;
+        const std::uintptr_t end = address + bytes;
+        if (end <= cached_min_addr || address >= cached_max_addr) return;
         if ((cached_page_mask & PageMask(address, bytes)) == 0) return;
-        InvalidateArrayResolveCache();
+        bool hit = false;
+        for (auto& slot : array_resolve_cache)
+        {
+            if (slot.epoch == array_resolve_epoch)
+            {
+                const std::size_t sBytes = slot.span.bytes ? slot.span.bytes : 1u;
+                if (slot.address < end && address < slot.address + sBytes)
+                {
+                    slot.epoch = 0;
+                    hit = true;
+                }
+            }
+        }
+        if (hit)
+            global_array_resolve_epoch.fetch_add(1, std::memory_order_release);
     }
     void InvalidateRecordCache() noexcept
     {
@@ -1721,13 +1741,13 @@ GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer)
         GameGraphicsArraySpan span{};
         std::uint64_t epoch = 0;
     };
-    thread_local LocalArraySlot tLocalCache[1024]{};
+    thread_local LocalArraySlot tLocalCache[256]{};
     const std::uint64_t epochNow = state.global_array_resolve_epoch.load(std::memory_order_acquire);
-    auto& localSlot = tLocalCache[(address >> 4) & 1023u];
+    auto& localSlot = tLocalCache[(address >> 4) & 255u];
     if (localSlot.epoch == epochNow && localSlot.address == address)
         return localSlot.span;
     std::lock_guard lock(state.mutex);
-    auto& cached = state.array_resolve_cache[(address >> 4) & 1023u];
+    auto& cached = state.array_resolve_cache[(address >> 4) & 255u];
     if (cached.epoch == state.array_resolve_epoch && cached.address == address)
     {
         localSlot.address = address;
@@ -1789,7 +1809,10 @@ GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer)
     cached.address = address;
     cached.span = result;
     cached.epoch = state.array_resolve_epoch;
-    state.cached_page_mask |= Registry::PageMask(address, result.bytes ? result.bytes : 1u);
+    const std::size_t rBytes = result.bytes ? result.bytes : 1u;
+    state.cached_page_mask |= Registry::PageMask(address, rBytes);
+    if (address < state.cached_min_addr) state.cached_min_addr = address;
+    if (address + rBytes > state.cached_max_addr) state.cached_max_addr = address + rBytes;
     localSlot.address = address;
     localSlot.span = result;
     localSlot.epoch = state.global_array_resolve_epoch.load(std::memory_order_relaxed);
