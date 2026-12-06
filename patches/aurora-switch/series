@@ -5,3 +5,4 @@
 0005-optimize-fifo-index-gen-and-bp-fastpath.patch
 0006-optimize-scanout-signal-and-scaled-sampler.patch
 0007-optimize-fifo-wake-and-displist.patch
+0008-diag-fifo-storage-telemetry.patch

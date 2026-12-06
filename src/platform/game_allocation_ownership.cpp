@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <exception>
@@ -314,6 +315,7 @@ struct Registry
         const std::uintptr_t end = address + bytes;
         if (end <= cached_min_addr || address >= cached_max_addr) return;
         if (!CachedPagesOverlap(address, bytes)) return;
+        ++diag_inval_calls;
         for (std::size_t wordIdx = 0; wordIdx < (kArrayResolveSets / 64); ++wordIdx)
         {
             std::uint64_t mask = active_sets_mask[wordIdx];
@@ -327,6 +329,7 @@ struct Registry
 #endif
                 mask &= (mask - 1u);
                 const std::size_t s = (wordIdx << 6) + bit;
+                ++diag_inval_sets;
                 bool anyLive = false;
                 for (std::size_t w = 0; w < kArrayResolveWays; ++w)
                 {
@@ -338,6 +341,7 @@ struct Registry
                         {
                             slot.epoch = 0;
                             slot_epochs[s][w].fetch_add(1, std::memory_order_release);
+                            ++diag_inval_hits;
                         }
                         else
                         {
@@ -350,6 +354,13 @@ struct Registry
             }
         }
     }
+    std::atomic<std::uint64_t> diag_calls{0};
+    std::atomic<std::uint64_t> diag_l1{0};
+    std::uint64_t diag_l2 = 0;
+    std::uint64_t diag_miss = 0;
+    std::uint64_t diag_inval_calls = 0;
+    std::uint64_t diag_inval_sets = 0;
+    std::uint64_t diag_inval_hits = 0;
     void InvalidateRecordCache() noexcept
     {
         for (auto& slot : record_cache) slot.valid = false;
@@ -1792,12 +1803,22 @@ GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer)
     thread_local LocalArraySlot tLocalCache[Registry::kArrayResolveSets][Registry::kArrayResolveWays]{};
     const std::uint64_t epochNow = state.global_array_resolve_epoch.load(std::memory_order_acquire);
     const std::size_t setIdx = Registry::ArrayResolveSetIndex(address);
+    const std::uint64_t callNum = state.diag_calls.fetch_add(1, std::memory_order_relaxed) + 1u;
     for (std::size_t w = 0; w < Registry::kArrayResolveWays; ++w)
     {
         auto& localSlot = tLocalCache[setIdx][w];
         if (localSlot.epoch == epochNow && localSlot.address == address
             && localSlot.slot_epoch == state.slot_epochs[setIdx][w].load(std::memory_order_acquire))
+        {
+            state.diag_l1.fetch_add(1, std::memory_order_relaxed);
+            if ((callNum % 100000u) == 0u)
+            {
+                std::fprintf(stderr, "[array-cache] calls=%llu l1=%llu\n",
+                             static_cast<unsigned long long>(callNum),
+                             static_cast<unsigned long long>(state.diag_l1.load(std::memory_order_relaxed)));
+            }
             return localSlot.span;
+        }
     }
     std::lock_guard lock(state.mutex);
     for (std::size_t w = 0; w < Registry::kArrayResolveWays; ++w)
@@ -1805,6 +1826,7 @@ GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer)
         auto& cached = state.array_resolve_cache[setIdx][w];
         if (cached.epoch == state.array_resolve_epoch && cached.address == address)
         {
+            ++state.diag_l2;
             auto& localSlot = tLocalCache[setIdx][w];
             localSlot.address = address;
             localSlot.span = cached.span;
@@ -1812,6 +1834,18 @@ GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer)
             localSlot.slot_epoch = state.slot_epochs[setIdx][w].load(std::memory_order_relaxed);
             return cached.span;
         }
+    }
+    ++state.diag_miss;
+    if ((state.diag_miss % 5000u) == 0u)
+    {
+        std::fprintf(stderr, "[array-cache-miss] calls=%llu l1=%llu l2=%llu miss=%llu invCalls=%llu invSets=%llu invHits=%llu\n",
+                     static_cast<unsigned long long>(state.diag_calls.load(std::memory_order_relaxed)),
+                     static_cast<unsigned long long>(state.diag_l1.load(std::memory_order_relaxed)),
+                     static_cast<unsigned long long>(state.diag_l2),
+                     static_cast<unsigned long long>(state.diag_miss),
+                     static_cast<unsigned long long>(state.diag_inval_calls),
+                     static_cast<unsigned long long>(state.diag_inval_sets),
+                     static_cast<unsigned long long>(state.diag_inval_hits));
     }
     auto owner = Containing(state, address, 1);
     if (owner == state.records.end()) throw std::invalid_argument("GX array has no real allocation backing");
