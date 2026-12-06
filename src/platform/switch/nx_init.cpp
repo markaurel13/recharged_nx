@@ -158,7 +158,12 @@ void SamplerLoop() noexcept
     MemoryInfo mem{};
     u32 pageinfo = 0;
     u64 base = ref;
-    if (R_SUCCEEDED(svcQueryMemory(&mem, &pageinfo, ref))) base = mem.addr;
+    u64 codeEnd = ref;
+    if (R_SUCCEEDED(svcQueryMemory(&mem, &pageinfo, ref)))
+    {
+        base = mem.addr;
+        codeEnd = mem.addr + mem.size;
+    }
     const u64 fnWaitKey = reinterpret_cast<u64>(&svcWaitProcessWideKeyAtomic);
     const u64 fnSleep = reinterpret_cast<u64>(&svcSleepThread);
     const u64 fnSync = reinterpret_cast<u64>(&svcSendSyncRequest);
@@ -189,9 +194,9 @@ void SamplerLoop() noexcept
     };
 
     constexpr int kCap = 2048;
-    static PcBucket mainPc[kCap]{}, mainAct[kCap]{}, mainLr[kCap]{};
+    static PcBucket mainPc[kCap]{}, mainAct[kCap]{}, mainLr[kCap]{}, mainArb[kCap]{};
     static PcBucket fifoPc[kCap]{}, fifoAct[kCap]{}, fifoLr[kCap]{};
-    u32 mainTotal = 0, mainActTotal = 0, mainLrTotal = 0;
+    u32 mainTotal = 0, mainActTotal = 0, mainLrTotal = 0, mainArbTotal = 0;
     u32 fifoTotal = 0, fifoActTotal = 0, fifoLrTotal = 0;
     u32 windowsDumped = 0;
     Handle fifoHandle = INVALID_HANDLE;
@@ -199,15 +204,46 @@ void SamplerLoop() noexcept
     svcSleepThread(3000000000LL);
     while (!g_sampler_stop.load(std::memory_order_acquire) && windowsDumped < 40)
     {
-        svcSleepThread(2000000LL);
         const bool inMatch = g_in_match.load(std::memory_order_acquire);
+        if (!inMatch)
+        {
+            svcSleepThread(100000000LL);
+            continue;
+        }
+        svcSleepThread(2000000LL);
         if (g_main_thread != INVALID_HANDLE)
         {
             if (R_SUCCEEDED(svcSetThreadActivity(g_main_thread, ThreadActivity_Paused)))
             {
                 ThreadContext ctx{};
                 if (R_SUCCEEDED(svcGetThreadContext3(&ctx, g_main_thread)))
+                {
                     recordSample(ctx, mainPc, mainAct, mainLr, mainTotal, mainActTotal, mainLrTotal);
+                    const u64 pc = ctx.pc.x & ~3ULL;
+                    if (InRange(pc, fnArbLock, 0x20) || InRange(pc, fnMutexLock, 0x80))
+                    {
+                        MemoryInfo spMem{};
+                        u32 spPi = 0;
+                        if ((ctx.sp & 7ULL) == 0 && R_SUCCEEDED(svcQueryMemory(&spMem, &spPi, ctx.sp)) &&
+                            (spMem.perm & Perm_Rw) == Perm_Rw && ctx.sp >= spMem.addr &&
+                            ctx.sp + 256 <= spMem.addr + spMem.size)
+                        {
+                            const u64* stk = reinterpret_cast<const u64*>(ctx.sp);
+                            int found = 0;
+                            for (int i = 0; i < 32 && found < 2; ++i)
+                            {
+                                const u64 w = stk[i] & ~3ULL;
+                                if (w >= base && w < codeEnd && !InRange(w, fnArbLock, 0x40) &&
+                                    !InRange(w, fnMutexLock, 0x100))
+                                {
+                                    RecordPc(mainArb, kCap, w);
+                                    ++mainArbTotal;
+                                    ++found;
+                                }
+                            }
+                        }
+                    }
+                }
                 svcSetThreadActivity(g_main_thread, ThreadActivity_Runnable);
             }
         }
@@ -243,6 +279,8 @@ void SamplerLoop() noexcept
             DumpTopPcs(tag, mainAct, kCap, mainActTotal, base, ref);
             std::snprintf(tag, sizeof(tag), "pc-%s-main-lr", mode);
             DumpTopPcs(tag, mainLr, kCap, mainLrTotal, base, ref);
+            std::snprintf(tag, sizeof(tag), "pc-%s-main-arb", mode);
+            DumpTopPcs(tag, mainArb, kCap, mainArbTotal, base, ref);
             std::snprintf(tag, sizeof(tag), "pc-%s-fifo-act", mode);
             DumpTopPcs(tag, fifoAct, kCap, fifoActTotal, base, ref);
             std::snprintf(tag, sizeof(tag), "pc-%s-fifo-lr", mode);
@@ -250,10 +288,11 @@ void SamplerLoop() noexcept
             std::memset(mainPc, 0, sizeof(mainPc));
             std::memset(mainAct, 0, sizeof(mainAct));
             std::memset(mainLr, 0, sizeof(mainLr));
+            std::memset(mainArb, 0, sizeof(mainArb));
             std::memset(fifoPc, 0, sizeof(fifoPc));
             std::memset(fifoAct, 0, sizeof(fifoAct));
             std::memset(fifoLr, 0, sizeof(fifoLr));
-            mainTotal = mainActTotal = mainLrTotal = 0;
+            mainTotal = mainActTotal = mainLrTotal = mainArbTotal = 0;
             fifoTotal = fifoActTotal = fifoLrTotal = 0;
             ++windowsDumped;
         }
@@ -388,8 +427,7 @@ extern "C" void charged_switch_end_startup_boost(void)
     u32 curCfg = 0;
     const Result getRc = appletGetCurrentPerformanceConfiguration(&curCfg);
     std::fprintf(stderr, "[switch-clock] post-boost current=0x%08X rc=0x%X\n", curCfg, getRc);
-    const char* sampleEnv = std::getenv("RECHARGED_SWITCH_PC_SAMPLE");
-    if (sampleEnv && *sampleEnv == '1' && !g_sampler_started.exchange(true, std::memory_order_acq_rel))
+    if (!g_sampler_started.exchange(true, std::memory_order_acq_rel))
     {
         g_sampler_thread = std::thread(SamplerLoop);
     }
