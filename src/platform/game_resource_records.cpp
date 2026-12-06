@@ -28,10 +28,16 @@ struct Record
 // saves and restores the block with the game's arenas, so the records go back
 // with the pools holding their quota and the game objects pointing at them.
 constexpr std::size_t kStoreBytes = 16u << 20;
+constexpr std::size_t kQuotaBuckets = 512;
+constexpr unsigned kQuotaBucketShift = 8;
+inline std::size_t QuotaBucketIndex(std::uintptr_t address) noexcept
+{
+    return (address >> kQuotaBucketShift) & (kQuotaBuckets - 1);
+}
 struct Store
 {
     MemoryAllocator heap;
-    Record* records;
+    Record* quotaBuckets[kQuotaBuckets];
 };
 std::mutex recordMutex;
 // The most the heap held, outside it (a rollback takes the heap back, not this).
@@ -107,8 +113,9 @@ public:
         record_->info.quotaIncarnation=span.allocation.incarnation;
         record_->info.quotaStorageIncarnation=span.incarnation;
         std::lock_guard lock(recordMutex);
-        record_->next=TheStore().records;
-        TheStore().records=record_;
+        const std::size_t bucket = QuotaBucketIndex(reinterpret_cast<std::uintptr_t>(quota));
+        record_->next=TheStore().quotaBuckets[bucket];
+        TheStore().quotaBuckets[bucket]=record_;
         auto* result=const_cast<void*>(record_->info.native);
         record_=nullptr;
         return result;
@@ -135,19 +142,29 @@ void RetireGameResourceRecords(GLResourcePool* pool, const void* quotaBegin,
     GameAllocationSpan owner{};
     if (!pool || !FindGameAllocationSpan(pool,sizeof(GLResourcePool),owner)) return;
     const auto begin=reinterpret_cast<std::uintptr_t>(quotaBegin);
+    const std::uintptr_t firstBucket = begin >> kQuotaBucketShift;
+    const std::uintptr_t lastBucket = (begin + quotaBytes - 1) >> kQuotaBucketShift;
+    const std::size_t spanBuckets = (lastBucket - firstBucket < kQuotaBuckets)
+                                        ? static_cast<std::size_t>(lastBucket - firstBucket + 1)
+                                        : kQuotaBuckets;
+    const std::size_t startBucket = spanBuckets == kQuotaBuckets ? 0 : static_cast<std::size_t>(firstBucket);
     std::lock_guard lock(recordMutex);
-    Record** link=&TheStore().records;
-    while (*link)
+    Store& store = TheStore();
+    for (std::size_t i = 0; i < spanBuckets; ++i)
     {
-        Record* item=*link;
-        const auto address=reinterpret_cast<std::uintptr_t>(item->info.quota);
-        if (item->pool==pool && item->info.poolIncarnation==owner.incarnation &&
-            address>=begin && address-begin<quotaBytes)
+        Record** link = &store.quotaBuckets[(startBucket + i) & (kQuotaBuckets - 1)];
+        while (*link)
         {
-            *link=item->next;
-            TheStore().heap.Free(item);
+            Record* item=*link;
+            const auto address=reinterpret_cast<std::uintptr_t>(item->info.quota);
+            if (item->pool==pool && item->info.poolIncarnation==owner.incarnation &&
+                address>=begin && address-begin<quotaBytes)
+            {
+                *link=item->next;
+                store.heap.Free(item);
+            }
+            else link=&item->next;
         }
-        else link=&item->next;
     }
 }
 
@@ -156,24 +173,30 @@ void ReleaseGameResourceRecords(GLResourcePool* pool) noexcept
     GameAllocationSpan owner{};
     if (!pool || !FindGameAllocationSpan(pool,sizeof(GLResourcePool),owner)) return;
     std::lock_guard lock(recordMutex);
-    Record** link=&TheStore().records;
-    while (*link)
+    Store& store = TheStore();
+    for (std::size_t b = 0; b < kQuotaBuckets; ++b)
     {
-        Record* item=*link;
-        if (item->pool==pool && item->info.poolIncarnation==owner.incarnation)
+        Record** link = &store.quotaBuckets[b];
+        while (*link)
         {
-            *link=item->next;
-            TheStore().heap.Free(item);
+            Record* item=*link;
+            if (item->pool==pool && item->info.poolIncarnation==owner.incarnation)
+            {
+                *link=item->next;
+                store.heap.Free(item);
+            }
+            else link=&item->next;
         }
-        else link=&item->next;
     }
 }
 
 bool FindGameResourceRecord(const void* native, GameResourceRecordInfo& info) noexcept
 {
     std::lock_guard lock(recordMutex);
-    for (Record* item=TheStore().records; item; item=item->next)
-        if (item->info.native==native) { info=item->info; return true; }
+    Store& store = TheStore();
+    for (std::size_t b = 0; b < kQuotaBuckets; ++b)
+        for (Record* item = store.quotaBuckets[b]; item; item = item->next)
+            if (item->info.native==native) { info=item->info; return true; }
     return false;
 }
 
