@@ -155,7 +155,11 @@ bool SDLCALL Rumble(void* opaque, Uint16 low, Uint16 high) {
         };
         low = scale(low);
         high = scale(high);
+#if defined(__SWITCH__)
+        return SDL_RumbleGamepad(device.input, low, high, (low || high) ? 250u : 0);
+#else
         return SDL_RumbleGamepad(device.input, low, high, (low || high) ? 0xffffffffu : 0);
+#endif
     }
     return true;
 }
