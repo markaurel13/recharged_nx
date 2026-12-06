@@ -209,7 +209,10 @@ void Retire(std::unique_ptr<Device>& device) {
     SDL_CloseJoystick(device->virtual_joystick);
     device->virtual_joystick = nullptr;
     Require(SDL_DetachVirtualJoystick(id), "Retire desktop virtual core-Wii device");
-    if (device->input) SDL_CloseGamepad(device->input);
+    if (device->input) {
+        SDL_RumbleGamepad(device->input, 0, 0, 0);
+        SDL_CloseGamepad(device->input);
+    }
     device.reset();
 }
 // The keyboard & mouse remote and its observation producers.

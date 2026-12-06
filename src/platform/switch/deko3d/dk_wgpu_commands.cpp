@@ -326,7 +326,7 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
             (curPipe->colorState.blendEnableMask & 1u) != 0u &&
             curPipe->depthStencil.depthWriteEnable == 0u &&
             curPipe->rasterizer.cullMode != 0u;
-        if (!isBlendedParticle || curPipe->fs.wgslHash != 0xd7a811a544b5d7a7ull || count < 36u)
+        if (!isBlendedParticle || curPipe->fs.wgslHash != 0xd7a811a544b5d7a7ull || count < 24u)
             return count;
         uint16_t texW = 0, texH = 0;
         uint8_t texMips = 0;
@@ -342,7 +342,7 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
                 }
             }
         }
-        if (texW == 0 || texW > 128u || texH > 128u || texMips < 4u)
+        if (texW == 0 || texW > 256u || texH > 256u || texMips < 4u)
             return count;
         if (curPipe->primitive == DkPrimitive_Triangles) {
             if ((count % 6u) == 0u) {
