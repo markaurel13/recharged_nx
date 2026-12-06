@@ -177,10 +177,12 @@ void SamplerLoop() noexcept
     u32 fifoTotal = 0, fifoActTotal = 0, fifoLrTotal = 0;
     u32 windowsDumped = 0;
     Handle fifoHandle = INVALID_HANDLE;
-    while (!g_sampler_stop.load(std::memory_order_acquire) && windowsDumped < 2)
+    // Wait 3s after boot so we capture main menu & stadium preview instead of initial fade.
+    svcSleepThread(3000000000LL);
+    while (!g_sampler_stop.load(std::memory_order_acquire) && windowsDumped < 8)
     {
         svcSleepThread(2000000LL);
-        if (!g_in_match.load(std::memory_order_acquire))
+        if (g_in_match.load(std::memory_order_acquire))
             continue;
         if (g_main_thread != INVALID_HANDLE)
         {
@@ -216,12 +218,12 @@ void SamplerLoop() noexcept
                 svcSetThreadActivity(fifoHandle, ThreadActivity_Runnable);
             }
         }
-        if (mainTotal >= 2500)
+        if (mainTotal >= 1500)
         {
-            DumpTopPcs("pc-main-act", mainAct, kCap, mainActTotal, base, ref);
-            DumpTopPcs("pc-main-lr", mainLr, kCap, mainLrTotal, base, ref);
-            DumpTopPcs("pc-fifo-act", fifoAct, kCap, fifoActTotal, base, ref);
-            DumpTopPcs("pc-fifo-lr", fifoLr, kCap, fifoLrTotal, base, ref);
+            DumpTopPcs("pc-fe-main-act", mainAct, kCap, mainActTotal, base, ref);
+            DumpTopPcs("pc-fe-main-lr", mainLr, kCap, mainLrTotal, base, ref);
+            DumpTopPcs("pc-fe-fifo-act", fifoAct, kCap, fifoActTotal, base, ref);
+            DumpTopPcs("pc-fe-fifo-lr", fifoLr, kCap, fifoLrTotal, base, ref);
             std::memset(mainPc, 0, sizeof(mainPc));
             std::memset(fifoPc, 0, sizeof(fifoPc));
             mainTotal = mainActTotal = mainLrTotal = 0;
@@ -358,8 +360,7 @@ extern "C" void userAppInit(void)
 extern "C" void charged_switch_end_startup_boost(void)
 {
     SetCpuBoost(false);
-    const char* sampleEnv = std::getenv("RECHARGED_SWITCH_PC_SAMPLE");
-    if (sampleEnv && *sampleEnv == '1' && !g_sampler_started.exchange(true, std::memory_order_acq_rel))
+    if (!g_sampler_started.exchange(true, std::memory_order_acq_rel))
     {
         g_sampler_thread = std::thread(SamplerLoop);
     }
