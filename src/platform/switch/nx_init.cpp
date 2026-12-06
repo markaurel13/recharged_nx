@@ -41,6 +41,24 @@ void SetCpuBoost(bool on)
     std::fprintf(stderr, "CPU boost: %s\n", on ? "on" : "off");
 }
 
+// Official Nintendo Switch handheld performance profile: CPU 1020 MHz, GPU 384 MHz, EMC 1331 MHz.
+constexpr u32 kHandheldGpu384Config = 0x00020004u;
+
+void ConfigureHandheldGpu384()
+{
+    if (R_FAILED(apmInitialize()))
+    {
+        std::fprintf(stderr, "[switch-clock] apmInitialize failed\n");
+        return;
+    }
+    const Result setRc = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, kHandheldGpu384Config);
+    apmExit();
+    u32 curCfg = 0;
+    const Result getRc = appletGetCurrentPerformanceConfiguration(&curCfg);
+    std::fprintf(stderr, "[switch-clock] set 0x%08X rc=0x%X, current=0x%08X rc=0x%X\n",
+                 kHandheldGpu384Config, setRc, curCfg, getRc);
+}
+
 #include "platform/switch/forwarder_npdm.inc"
 
 std::atomic<int> g_sys_state{0};
@@ -345,6 +363,7 @@ extern "C" void userAppInit(void)
     std::fprintf(stderr, "[switch-cores] process cores 0x%X, system core %d; forwarder NPDM %s\n",
                  g_process_mask.load(std::memory_order_relaxed),
                  g_system_core.load(std::memory_order_relaxed), g_npdm_status.c_str());
+    ConfigureHandheldGpu384();
     // Shader compilation is CPU work: run the CPU at its load clock until the
     // graphics are prepared (the GPU idles meanwhile).
     SetCpuBoost(true);
@@ -360,6 +379,9 @@ extern "C" void userAppInit(void)
 extern "C" void charged_switch_end_startup_boost(void)
 {
     SetCpuBoost(false);
+    u32 curCfg = 0;
+    const Result getRc = appletGetCurrentPerformanceConfiguration(&curCfg);
+    std::fprintf(stderr, "[switch-clock] post-boost current=0x%08X rc=0x%X\n", curCfg, getRc);
     const char* sampleEnv = std::getenv("RECHARGED_SWITCH_PC_SAMPLE");
     if (sampleEnv && *sampleEnv == '1' && !g_sampler_started.exchange(true, std::memory_order_acq_rel))
     {
