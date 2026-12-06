@@ -253,7 +253,15 @@ struct Registry
         GameGraphicsArraySpan span{};
         std::uint64_t epoch = 0;
     };
-    ArrayResolveSlot array_resolve_cache[256]{};
+    static constexpr std::size_t kArrayResolveSets = 128;
+    static constexpr std::size_t kArrayResolveWays = 2;
+    static std::size_t ArrayResolveSetIndex(std::uintptr_t address) noexcept
+    {
+        return ((address >> 4) ^ (address >> 12)) & (kArrayResolveSets - 1u);
+    }
+    ArrayResolveSlot array_resolve_cache[kArrayResolveSets][kArrayResolveWays]{};
+    std::atomic<std::uint64_t> slot_epochs[kArrayResolveSets][kArrayResolveWays]{};
+    unsigned array_resolve_next_way[kArrayResolveSets]{};
     std::uint64_t array_resolve_epoch = 1;
     std::atomic<std::uint64_t> global_array_resolve_epoch{1};
     std::uint64_t cached_page_mask = 0;
@@ -274,7 +282,8 @@ struct Registry
     {
         if (++array_resolve_epoch == 0)
         {
-            for (auto& slot : array_resolve_cache) slot.epoch = 0;
+            for (auto& set : array_resolve_cache)
+                for (auto& slot : set) slot.epoch = 0;
             array_resolve_epoch = 1;
         }
         cached_page_mask = 0;
@@ -288,21 +297,22 @@ struct Registry
         const std::uintptr_t end = address + bytes;
         if (end <= cached_min_addr || address >= cached_max_addr) return;
         if ((cached_page_mask & PageMask(address, bytes)) == 0) return;
-        bool hit = false;
-        for (auto& slot : array_resolve_cache)
+        for (std::size_t s = 0; s < kArrayResolveSets; ++s)
         {
-            if (slot.epoch == array_resolve_epoch)
+            for (std::size_t w = 0; w < kArrayResolveWays; ++w)
             {
-                const std::size_t sBytes = slot.span.bytes ? slot.span.bytes : 1u;
-                if (slot.address < end && address < slot.address + sBytes)
+                auto& slot = array_resolve_cache[s][w];
+                if (slot.epoch == array_resolve_epoch)
                 {
-                    slot.epoch = 0;
-                    hit = true;
+                    const std::size_t sBytes = slot.span.bytes ? slot.span.bytes : 1u;
+                    if (slot.address < end && address < slot.address + sBytes)
+                    {
+                        slot.epoch = 0;
+                        slot_epochs[s][w].fetch_add(1, std::memory_order_release);
+                    }
                 }
             }
         }
-        if (hit)
-            global_array_resolve_epoch.fetch_add(1, std::memory_order_release);
     }
     void InvalidateRecordCache() noexcept
     {
@@ -725,7 +735,7 @@ void RetireMemory(Allocation& parent,MemoryStorageSpans::iterator child) {
     auto last=parent.graphics_storage.lower_bound(address+bytes);
     parent.graphics_storage.erase(first,last);
     parent.memory_storage.erase(child);
-    State().InvalidateArrayResolveCache();
+    State().InvalidateArrayResolveRange(address, bytes);
 }
 struct PendingGraphicsStorage
 {
@@ -976,8 +986,8 @@ void ProjectGameNativeHeaders(const void* source, std::size_t sourceBytes,
         std::memcpy(record.destination, record.native, record.bytes);
         auto inserted = owner->second.byte_spans.insert(std::move(reserved[i].completed));
         if (!inserted.inserted) std::terminate(); // Disjoint validated ranges cannot collide.
+        state.InvalidateArrayResolveRange(destination, record.bytes);
     }
-    state.InvalidateArrayResolveCache();
 }
 GameByteWriteReservation::GameByteWriteReservation(void* destination, std::size_t logicalBytes,
                                                  std::size_t physicalBytes) : pending_(nullptr)
@@ -1127,8 +1137,9 @@ void GameByteWriteReservation::Complete(GameByteDomain domain)
         token.completed = std::move(inserted.node);
         throw std::logic_error("Completed byte domain address conflict");
     }
+    const auto writtenBytes = active->second.bytes;
     owner->second.pending_writes.erase(active);
-    state.InvalidateArrayResolveCache();
+    state.InvalidateArrayResolveRange(address, writtenBytes);
 }
 GameNativeBackingReservation::GameNativeBackingReservation(const void* source,std::size_t sourceBytes,
                                                          std::size_t nativeBytes) : pending_(nullptr) {
@@ -1684,7 +1695,7 @@ void PublishGameGraphicsNativeBytes(const void* base, const void* writtenEnd)
             throw std::invalid_argument("Native stream publication was replaced by another producer");
         old->second = ready; // Original repeated End/continued cursor writes are not forbidden.
     }
-    state.InvalidateArrayResolveCache();
+    state.InvalidateArrayResolveRange(address, count);
 }
 void RegisterGameGraphicsArray(const void* pointer, std::size_t bytes)
 {
@@ -1740,20 +1751,31 @@ GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer)
         std::uintptr_t address = 0;
         GameGraphicsArraySpan span{};
         std::uint64_t epoch = 0;
+        std::uint64_t slot_epoch = 0;
     };
-    thread_local LocalArraySlot tLocalCache[256]{};
+    thread_local LocalArraySlot tLocalCache[Registry::kArrayResolveSets][Registry::kArrayResolveWays]{};
     const std::uint64_t epochNow = state.global_array_resolve_epoch.load(std::memory_order_acquire);
-    auto& localSlot = tLocalCache[(address >> 4) & 255u];
-    if (localSlot.epoch == epochNow && localSlot.address == address)
-        return localSlot.span;
-    std::lock_guard lock(state.mutex);
-    auto& cached = state.array_resolve_cache[(address >> 4) & 255u];
-    if (cached.epoch == state.array_resolve_epoch && cached.address == address)
+    const std::size_t setIdx = Registry::ArrayResolveSetIndex(address);
+    for (std::size_t w = 0; w < Registry::kArrayResolveWays; ++w)
     {
-        localSlot.address = address;
-        localSlot.span = cached.span;
-        localSlot.epoch = state.global_array_resolve_epoch.load(std::memory_order_relaxed);
-        return cached.span;
+        auto& localSlot = tLocalCache[setIdx][w];
+        if (localSlot.epoch == epochNow && localSlot.address == address
+            && localSlot.slot_epoch == state.slot_epochs[setIdx][w].load(std::memory_order_acquire))
+            return localSlot.span;
+    }
+    std::lock_guard lock(state.mutex);
+    for (std::size_t w = 0; w < Registry::kArrayResolveWays; ++w)
+    {
+        auto& cached = state.array_resolve_cache[setIdx][w];
+        if (cached.epoch == state.array_resolve_epoch && cached.address == address)
+        {
+            auto& localSlot = tLocalCache[setIdx][w];
+            localSlot.address = address;
+            localSlot.span = cached.span;
+            localSlot.epoch = state.global_array_resolve_epoch.load(std::memory_order_relaxed);
+            localSlot.slot_epoch = state.slot_epochs[setIdx][w].load(std::memory_order_relaxed);
+            return cached.span;
+        }
     }
     auto owner = Containing(state, address, 1);
     if (owner == state.records.end()) throw std::invalid_argument("GX array has no real allocation backing");
@@ -1806,16 +1828,34 @@ GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer)
     std::memcpy(nativeBytes, &nativeOne, sizeof(nativeBytes));
     const bool little = domain == GameByteDomain::NativePayload && nativeBytes[0] == 1;
     const GameGraphicsArraySpan result{pointer, bytes, little, DescribeGraphics(owner, graphics)};
+    std::size_t targetWay = Registry::kArrayResolveWays;
+    for (std::size_t w = 0; w < Registry::kArrayResolveWays; ++w)
+    {
+        if (state.array_resolve_cache[setIdx][w].epoch != state.array_resolve_epoch)
+        {
+            targetWay = w;
+            break;
+        }
+    }
+    if (targetWay == Registry::kArrayResolveWays)
+    {
+        targetWay = state.array_resolve_next_way[setIdx];
+        state.array_resolve_next_way[setIdx] = (targetWay + 1u) % Registry::kArrayResolveWays;
+    }
+    auto& cached = state.array_resolve_cache[setIdx][targetWay];
     cached.address = address;
     cached.span = result;
     cached.epoch = state.array_resolve_epoch;
+    const std::uint64_t newSlotEpoch = state.slot_epochs[setIdx][targetWay].fetch_add(1, std::memory_order_release) + 1u;
     const std::size_t rBytes = result.bytes ? result.bytes : 1u;
     state.cached_page_mask |= Registry::PageMask(address, rBytes);
     if (address < state.cached_min_addr) state.cached_min_addr = address;
     if (address + rBytes > state.cached_max_addr) state.cached_max_addr = address + rBytes;
+    auto& localSlot = tLocalCache[setIdx][targetWay];
     localSlot.address = address;
     localSlot.span = result;
     localSlot.epoch = state.global_array_resolve_epoch.load(std::memory_order_relaxed);
+    localSlot.slot_epoch = newSlotEpoch;
     return result;
 }
 MemoryAllocator* FindGameAllocationOwner(const void* pointer)
