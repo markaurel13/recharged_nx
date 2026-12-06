@@ -2,6 +2,9 @@
 
 #include <cstddef>
 #include <new>
+#if defined(__GNUC__) || defined(__clang__)
+#include <pthread.h>
+#endif
 
 // Compile and link this provider outside the original-game module. Its standard
 // operators belong to the host; importing these functions never imports the
@@ -23,6 +26,87 @@ struct FreeBlock
 // list keeps at most kKept blocks, so a thread that frees what others
 // allocated does not collect them without end.
 constexpr unsigned kKept = 8192;
+
+#if defined(__GNUC__) || defined(__clang__)
+// POD __thread storage lives in .tbss with no C++ dynamic TLS guard on every
+// call; cleanup on thread exit is registered once per thread via pthread_key.
+__thread FreeBlock* tFree[kClasses + 1] = {};
+__thread unsigned tCount[kClasses + 1] = {};
+__thread bool tPoolGone = false;
+__thread bool tCleanupRegistered = false;
+pthread_once_t gCleanupKeyOnce = PTHREAD_ONCE_INIT;
+pthread_key_t gCleanupKey{};
+
+void DrainThreadPool(void*)
+{
+    tPoolGone = true;
+    for (std::size_t i = 0; i <= kClasses; ++i)
+    {
+        FreeBlock* block = tFree[i];
+        tFree[i] = nullptr;
+        tCount[i] = 0;
+        while (block)
+        {
+            FreeBlock* next = block->next;
+            ::operator delete(reinterpret_cast<unsigned char*>(block) - kHeader);
+            block = next;
+        }
+    }
+}
+
+void CreateCleanupKey()
+{
+    pthread_key_create(&gCleanupKey, DrainThreadPool);
+}
+
+[[gnu::noinline]] void RegisterThreadCleanup()
+{
+    tCleanupRegistered = true;
+    pthread_once(&gCleanupKeyOnce, CreateCleanupKey);
+    pthread_setspecific(gCleanupKey, reinterpret_cast<void*>(1));
+}
+}
+
+extern "C" void* ChargedNativeMetadataAllocate(std::size_t bytes)
+{
+    if (bytes <= kClasses * kGranule)
+    {
+        const std::size_t sizeClass = bytes == 0 ? 1 : (bytes + kGranule - 1) / kGranule;
+        if (FreeBlock* block = tFree[sizeClass])
+        {
+            tFree[sizeClass] = block->next;
+            --tCount[sizeClass];
+            return block;
+        }
+        if (!tPoolGone)
+        {
+            auto* raw = static_cast<unsigned char*>(::operator new(sizeClass * kGranule + kHeader));
+            *reinterpret_cast<std::size_t*>(raw) = sizeClass;
+            return raw + kHeader;
+        }
+    }
+    auto* raw = static_cast<unsigned char*>(::operator new(bytes + kHeader));
+    *reinterpret_cast<std::size_t*>(raw) = 0;
+    return raw + kHeader;
+}
+
+extern "C" void ChargedNativeMetadataRelease(void* pointer) noexcept
+{
+    if (pointer == nullptr) return;
+    auto* raw = static_cast<unsigned char*>(pointer) - kHeader;
+    const std::size_t sizeClass = *reinterpret_cast<const std::size_t*>(raw);
+    if (sizeClass == 0 || tPoolGone || tCount[sizeClass] >= kKept)
+    {
+        ::operator delete(raw);
+        return;
+    }
+    if (!tCleanupRegistered) RegisterThreadCleanup();
+    auto* block = static_cast<FreeBlock*>(pointer);
+    block->next = tFree[sizeClass];
+    tFree[sizeClass] = block;
+    ++tCount[sizeClass];
+}
+#else
 // Set once the thread's pool is gone (thread or process exit): later blocks
 // go straight to the C library.
 thread_local bool tPoolGone = false;
@@ -79,3 +163,4 @@ extern "C" void ChargedNativeMetadataRelease(void* pointer) noexcept
     tPool.free[sizeClass] = block;
     ++tPool.count[sizeClass];
 }
+#endif

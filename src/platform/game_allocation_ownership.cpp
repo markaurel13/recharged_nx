@@ -264,7 +264,8 @@ struct Registry
     unsigned array_resolve_next_way[kArrayResolveSets]{};
     std::uint64_t array_resolve_epoch = 1;
     std::atomic<std::uint64_t> global_array_resolve_epoch{1};
-    std::uint64_t cached_page_mask[4]{};
+    std::uint64_t cached_page_mask[16]{};
+    std::uint64_t active_sets_mask[kArrayResolveSets / 64]{};
     bool cached_has_pages = false;
     std::uintptr_t cached_min_addr = ~std::uintptr_t{0};
     std::uintptr_t cached_max_addr = 0;
@@ -274,21 +275,21 @@ struct Registry
         cached_has_pages = true;
         const std::uintptr_t first = address >> 16;
         const std::uintptr_t last = (address + bytes - 1) >> 16;
-        if (last - first >= 256)
+        if (last - first >= 1024)
         {
             for (auto& w : cached_page_mask) w = ~std::uint64_t{0};
             return;
         }
         for (std::uintptr_t p = first; p <= last; ++p)
-            cached_page_mask[(p >> 6) & 3u] |= (std::uint64_t{1} << (p & 63u));
+            cached_page_mask[(p >> 6) & 15u] |= (std::uint64_t{1} << (p & 63u));
     }
     bool CachedPagesOverlap(std::uintptr_t address, std::size_t bytes) const noexcept
     {
         const std::uintptr_t first = address >> 16;
         const std::uintptr_t last = (address + bytes - 1) >> 16;
-        if (last - first >= 256) return true;
+        if (last - first >= 1024) return true;
         for (std::uintptr_t p = first; p <= last; ++p)
-            if ((cached_page_mask[(p >> 6) & 3u] & (std::uint64_t{1} << (p & 63u))) != 0)
+            if ((cached_page_mask[(p >> 6) & 15u] & (std::uint64_t{1} << (p & 63u))) != 0)
                 return true;
         return false;
     }
@@ -301,6 +302,7 @@ struct Registry
             array_resolve_epoch = 1;
         }
         for (auto& w : cached_page_mask) w = 0;
+        for (auto& m : active_sets_mask) m = 0;
         cached_has_pages = false;
         cached_min_addr = ~std::uintptr_t{0};
         cached_max_addr = 0;
@@ -312,20 +314,39 @@ struct Registry
         const std::uintptr_t end = address + bytes;
         if (end <= cached_min_addr || address >= cached_max_addr) return;
         if (!CachedPagesOverlap(address, bytes)) return;
-        for (std::size_t s = 0; s < kArrayResolveSets; ++s)
+        for (std::size_t wordIdx = 0; wordIdx < (kArrayResolveSets / 64); ++wordIdx)
         {
-            for (std::size_t w = 0; w < kArrayResolveWays; ++w)
+            std::uint64_t mask = active_sets_mask[wordIdx];
+            while (mask)
             {
-                auto& slot = array_resolve_cache[s][w];
-                if (slot.epoch == array_resolve_epoch)
+#if defined(__GNUC__) || defined(__clang__)
+                const unsigned bit = static_cast<unsigned>(__builtin_ctzll(mask));
+#else
+                unsigned bit = 0;
+                while (((mask >> bit) & 1u) == 0u) ++bit;
+#endif
+                mask &= (mask - 1u);
+                const std::size_t s = (wordIdx << 6) + bit;
+                bool anyLive = false;
+                for (std::size_t w = 0; w < kArrayResolveWays; ++w)
                 {
-                    const std::size_t sBytes = slot.span.bytes ? slot.span.bytes : 1u;
-                    if (slot.address < end && address < slot.address + sBytes)
+                    auto& slot = array_resolve_cache[s][w];
+                    if (slot.epoch == array_resolve_epoch)
                     {
-                        slot.epoch = 0;
-                        slot_epochs[s][w].fetch_add(1, std::memory_order_release);
+                        const std::size_t sBytes = slot.span.bytes ? slot.span.bytes : 1u;
+                        if (slot.address < end && address < slot.address + sBytes)
+                        {
+                            slot.epoch = 0;
+                            slot_epochs[s][w].fetch_add(1, std::memory_order_release);
+                        }
+                        else
+                        {
+                            anyLive = true;
+                        }
                     }
                 }
+                if (!anyLive)
+                    active_sets_mask[wordIdx] &= ~(std::uint64_t{1} << bit);
             }
         }
     }
@@ -1864,6 +1885,7 @@ GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer)
     const std::uint64_t newSlotEpoch = state.slot_epochs[setIdx][targetWay].fetch_add(1, std::memory_order_release) + 1u;
     const std::size_t rBytes = result.bytes ? result.bytes : 1u;
     state.MarkCachedPages(address, rBytes);
+    state.active_sets_mask[setIdx >> 6] |= (std::uint64_t{1} << (setIdx & 63u));
     if (address < state.cached_min_addr) state.cached_min_addr = address;
     if (address + rBytes > state.cached_max_addr) state.cached_max_addr = address + rBytes;
     auto& localSlot = tLocalCache[setIdx][targetWay];
