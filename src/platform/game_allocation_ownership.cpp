@@ -256,6 +256,18 @@ struct Registry
     ArrayResolveSlot array_resolve_cache[1024]{};
     std::uint64_t array_resolve_epoch = 1;
     std::atomic<std::uint64_t> global_array_resolve_epoch{1};
+    std::uint64_t cached_page_mask = 0;
+    static std::uint64_t PageMask(std::uintptr_t address, std::size_t bytes) noexcept
+    {
+        if (!bytes) return 0;
+        const std::uintptr_t first = address >> 14;
+        const std::uintptr_t last = (address + bytes - 1) >> 14;
+        if (last - first >= 64) return ~std::uint64_t{0};
+        std::uint64_t mask = 0;
+        for (std::uintptr_t p = first; p <= last; ++p)
+            mask |= (std::uint64_t{1} << (p & 63u));
+        return mask;
+    }
     void InvalidateArrayResolveCache() noexcept
     {
         if (++array_resolve_epoch == 0)
@@ -263,21 +275,14 @@ struct Registry
             for (auto& slot : array_resolve_cache) slot.epoch = 0;
             array_resolve_epoch = 1;
         }
+        cached_page_mask = 0;
         global_array_resolve_epoch.fetch_add(1, std::memory_order_release);
     }
     void InvalidateArrayResolveRange(std::uintptr_t address, std::size_t bytes) noexcept
     {
-        if (!bytes) return;
-        const std::uintptr_t end = address + bytes;
-        for (auto& slot : array_resolve_cache)
-        {
-            if (slot.epoch == array_resolve_epoch)
-            {
-                const std::size_t sBytes = slot.span.bytes ? slot.span.bytes : 1u;
-                if (slot.address < end && address < slot.address + sBytes) slot.epoch = 0;
-            }
-        }
-        global_array_resolve_epoch.fetch_add(1, std::memory_order_release);
+        if (!bytes || cached_page_mask == 0) return;
+        if ((cached_page_mask & PageMask(address, bytes)) == 0) return;
+        InvalidateArrayResolveCache();
     }
     void InvalidateRecordCache() noexcept
     {
@@ -1784,6 +1789,7 @@ GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer)
     cached.address = address;
     cached.span = result;
     cached.epoch = state.array_resolve_epoch;
+    state.cached_page_mask |= Registry::PageMask(address, result.bytes ? result.bytes : 1u);
     localSlot.address = address;
     localSlot.span = result;
     localSlot.epoch = state.global_array_resolve_epoch.load(std::memory_order_relaxed);
