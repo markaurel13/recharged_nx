@@ -5355,28 +5355,12 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                 if(frameTiming){ if(takeStadium)frameTiming->SetArena(takeStadium()); frameTiming->EndFrame(gx_now); }
                 {
                     static mscharged::runtime::FrameTimingCounters s_prev{};
-                    static mscharged::runtime::FrameTimingCounters s_last{};
                     static std::chrono::steady_clock::time_point s_winStart{};
-                    static std::chrono::steady_clock::time_point s_lastFrameTime{};
                     static bool s_hasPrev=false;
                     static std::uint64_t s_gameUs=0;
                     static std::uint32_t s_cnt=0;
-                    if(!s_hasPrev){ s_prev=gx_now; s_last=gx_now; s_winStart=gx_t0; s_lastFrameTime=lp_end; s_hasPrev=true; }
+                    if(!s_hasPrev){ s_prev=gx_now; s_winStart=gx_t0; s_hasPrev=true; }
                     else {
-                        const double frameWallMs=std::chrono::duration<double,std::milli>(lp_end-s_lastFrameTime).count();
-                        const auto fph=[&](unsigned p){ return double(gx_now.phases[p]-s_last.phases[p])/1e6; };
-                        {
-                            using namespace mscharged::runtime;
-                            if(frameWallMs>=19.0 && (gx_now.phases[kPhaseUpdate]-s_last.phases[kPhaseUpdate])>2000000ULL){
-                                std::fprintf(stderr,
-                                    "[gx-spike] frame=%.2fms send=%.2f upd=%.2f pw=%.2f rw=%.2f fifoCpu=%.2f renCpu=%.2f gpuW=%.2f acq=%.2f pres=%.2f\n",
-                                    frameWallMs, fph(kPhaseSend), fph(kPhaseUpdate), fph(kPhaseParseWait),
-                                    fph(kPhaseRetraceWait), fph(kPhaseFifoParseCpu), fph(kPhaseRenderCpu),
-                                    fph(kPhaseGpuWait), fph(kPhaseAcquire), fph(kPhasePresent));
-                            }
-                        }
-                        s_last=gx_now;
-                        s_lastFrameTime=lp_end;
                         s_gameUs+=gx_game_us;
                         if(++s_cnt>=60){
                             const auto winNow=std::chrono::steady_clock::now();
