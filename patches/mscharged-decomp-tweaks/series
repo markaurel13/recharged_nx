@@ -113,3 +113,4 @@
 0114-competitive-ranked-draft-tickets.patch
 0115-rollback-goal-emblem-read-before-the-match.patch
 0116-switch-hw-sqrt-nlmath.patch
+0117-switch-o2-explicit-instantiations.patch

@@ -1,0 +1,26 @@
+diff --git a/src/Game/AI/shdStateMachine.cpp b/src/Game/AI/shdStateMachine.cpp
+index 6cece94..4bb37b4 100644
+--- a/src/Game/AI/shdStateMachine.cpp
++++ b/src/Game/AI/shdStateMachine.cpp
+@@ -7,6 +7,9 @@
+ #include "NL/nlMemory.h"
+ #include "NL/nlString.h"
+ #include "NL/nlstring_tmpl.h"
++#if defined(MSCHARGED_NATIVE)
++#include "Game/AI/DesireUpdate.inl"
++#endif
+ 
+ UnsetTransitionFunc g_UnsetTransitionFunc;
+ 
+diff --git a/src/Game/FE/Overlay/OverlayHandlerChallengePreview.cpp b/src/Game/FE/Overlay/OverlayHandlerChallengePreview.cpp
+index 8f980f9..e5f587b 100644
+--- a/src/Game/FE/Overlay/OverlayHandlerChallengePreview.cpp
++++ b/src/Game/FE/Overlay/OverlayHandlerChallengePreview.cpp
+@@ -26,6 +26,7 @@
+ #include "Game/BaseSceneHandler.inl"
+ #include "Game/FE/feInlineHasher.h"
+ #include "Game/GameInfo.inl"
++#include "NL/nlFormat.h"
+ #endif
+ 
+ #include <string.h>
