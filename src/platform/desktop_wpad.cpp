@@ -661,18 +661,37 @@ void ServiceDesktopWpad() {
             // a physical Wii extension into a button-only desktop controller.
             const auto vendor = SDL_GetGamepadVendorForID(ids[n]), product = SDL_GetGamepadProductForID(ids[n]);
             if (vendor == 0x057e && (product == 0x0306 || product == 0x0330)) continue;
-            std::unique_ptr<Device>* slot = nullptr;
-            int index = 0;
-            for (; index < int(state.pads.size()); ++index)
-                if (!state.pads[index] && (!state.settings.gamepad_players || state.settings.gamepad_channels[index] >= 0)) {
-                    slot = &state.pads[index];
-                    break;
-                }
-            // Every player has its pad: the others stay closed (opening them
-            // here would open and close them again at every service).
-            if (!slot) break;
             auto* input = SDL_OpenGamepad(ids[n]);
             if (!input) continue;
+            std::unique_ptr<Device>* slot = nullptr;
+            int index = 0;
+#if defined(__SWITCH__)
+            const int playerIdx = SDL_GetGamepadPlayerIndex(input);
+            if (playerIdx >= 0 && playerIdx < int(state.pads.size()) &&
+                (!state.settings.gamepad_players || state.settings.gamepad_channels[playerIdx] >= 0)) {
+                if (state.pads[playerIdx]) {
+                    // Horizon OS exposes Handheld/morphing instances on the same player index;
+                    // never spill a duplicate instance into Player 2/3.
+                    SDL_CloseGamepad(input);
+                    continue;
+                }
+                index = playerIdx;
+                slot = &state.pads[index];
+            }
+#endif
+            if (!slot) {
+                for (; index < int(state.pads.size()); ++index)
+                    if (!state.pads[index] && (!state.settings.gamepad_players || state.settings.gamepad_channels[index] >= 0)) {
+                        slot = &state.pads[index];
+                        break;
+                    }
+            }
+            // Every player has its pad: the others stay closed (opening them
+            // here would open and close them again at every service).
+            if (!slot) {
+                SDL_CloseGamepad(input);
+                break;
+            }
             const char* name = SDL_GetGamepadName(input);
             if (state.settings.gamepad_players && state.settings.keyboard_until_gamepad && state.keyboard &&
                     state.settings.gamepad_channels[index] == state.settings.keyboard_channel) {

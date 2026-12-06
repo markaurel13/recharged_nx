@@ -373,9 +373,6 @@ extern "C" void userAppInit(void)
                  g_process_mask.load(std::memory_order_relaxed),
                  g_system_core.load(std::memory_order_relaxed), g_npdm_status.c_str());
     ConfigureHandheldGpu384();
-    // Shader compilation is CPU work: run the CPU at its load clock until the
-    // graphics are prepared (the GPU idles meanwhile).
-    SetCpuBoost(true);
 #if !defined(MSCHARGED_SWITCH_DEKO3D)
     // NVK lists only the GPUs it calls conformant without this; the Tegra X1
     // is not one of them.
@@ -402,12 +399,9 @@ extern "C" void charged_switch_end_startup_boost(void)
 // GPU, while the CPU reads and sets up the next scene.
 extern "C" void charged_switch_follow_loading(unsigned task_state)
 {
-    // Exclude TASK_BOOT / TASK_CLEAN_BOOT so intro logos/movies (Next Level Games)
-    // keep full GPU clocks instead of FastLoad's 76.8 MHz GPU throttle.
+    static bool s_saw_to_game = false;
     constexpr unsigned kLoading =
         TASK_BOOT_TO_FE | TASK_FE_TO_GAME | TASK_GAME_TO_FE | TASK_BOOT_TO_GAME;
-    SetCpuBoost((task_state & kLoading) != 0);
-    static bool s_saw_to_game = false;
     if ((task_state & (TASK_FE_TO_GAME | TASK_BOOT_TO_GAME)) != 0)
         s_saw_to_game = true;
     else if ((task_state & TASK_GAME_TO_FE) != 0)

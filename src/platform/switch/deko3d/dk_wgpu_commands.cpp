@@ -324,7 +324,6 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
         if (!perfMode || targetW < 1280 || !curPipe || !curPipe->hasFragment) return count;
         const bool isBlendedParticle =
             (curPipe->colorState.blendEnableMask & 1u) != 0u &&
-            curPipe->depthStencil.depthTestEnable == 1u &&
             curPipe->depthStencil.depthWriteEnable == 0u;
         if (!isBlendedParticle || curPipe->fs.wgslHash != 0xd7a811a544b5d7a7ull || count < 36u)
             return count;
