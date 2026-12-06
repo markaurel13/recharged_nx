@@ -253,12 +253,7 @@ struct Registry
         GameGraphicsArraySpan span{};
         std::uint64_t epoch = 0;
     };
-    static constexpr std::size_t kArrayResolveCacheSize = 1024;
-    static std::size_t ArrayResolveSlotIndex(std::uintptr_t address) noexcept
-    {
-        return ((address >> 4) ^ (address >> 14)) & (kArrayResolveCacheSize - 1u);
-    }
-    ArrayResolveSlot array_resolve_cache[kArrayResolveCacheSize]{};
+    ArrayResolveSlot array_resolve_cache[256]{};
     std::uint64_t array_resolve_epoch = 1;
     std::atomic<std::uint64_t> global_array_resolve_epoch{1};
     std::uint64_t cached_page_mask = 0;
@@ -730,7 +725,7 @@ void RetireMemory(Allocation& parent,MemoryStorageSpans::iterator child) {
     auto last=parent.graphics_storage.lower_bound(address+bytes);
     parent.graphics_storage.erase(first,last);
     parent.memory_storage.erase(child);
-    State().InvalidateArrayResolveRange(address, bytes);
+    State().InvalidateArrayResolveCache();
 }
 struct PendingGraphicsStorage
 {
@@ -981,8 +976,8 @@ void ProjectGameNativeHeaders(const void* source, std::size_t sourceBytes,
         std::memcpy(record.destination, record.native, record.bytes);
         auto inserted = owner->second.byte_spans.insert(std::move(reserved[i].completed));
         if (!inserted.inserted) std::terminate(); // Disjoint validated ranges cannot collide.
-        state.InvalidateArrayResolveRange(destination, record.bytes);
     }
+    state.InvalidateArrayResolveCache();
 }
 GameByteWriteReservation::GameByteWriteReservation(void* destination, std::size_t logicalBytes,
                                                  std::size_t physicalBytes) : pending_(nullptr)
@@ -1132,9 +1127,8 @@ void GameByteWriteReservation::Complete(GameByteDomain domain)
         token.completed = std::move(inserted.node);
         throw std::logic_error("Completed byte domain address conflict");
     }
-    const auto writtenBytes = active->second.bytes;
     owner->second.pending_writes.erase(active);
-    state.InvalidateArrayResolveRange(address, writtenBytes);
+    state.InvalidateArrayResolveCache();
 }
 GameNativeBackingReservation::GameNativeBackingReservation(const void* source,std::size_t sourceBytes,
                                                          std::size_t nativeBytes) : pending_(nullptr) {
@@ -1690,7 +1684,7 @@ void PublishGameGraphicsNativeBytes(const void* base, const void* writtenEnd)
             throw std::invalid_argument("Native stream publication was replaced by another producer");
         old->second = ready; // Original repeated End/continued cursor writes are not forbidden.
     }
-    state.InvalidateArrayResolveRange(address, count);
+    state.InvalidateArrayResolveCache();
 }
 void RegisterGameGraphicsArray(const void* pointer, std::size_t bytes)
 {
@@ -1747,14 +1741,13 @@ GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer)
         GameGraphicsArraySpan span{};
         std::uint64_t epoch = 0;
     };
-    thread_local LocalArraySlot tLocalCache[Registry::kArrayResolveCacheSize]{};
+    thread_local LocalArraySlot tLocalCache[256]{};
     const std::uint64_t epochNow = state.global_array_resolve_epoch.load(std::memory_order_acquire);
-    const std::size_t slotIdx = Registry::ArrayResolveSlotIndex(address);
-    auto& localSlot = tLocalCache[slotIdx];
+    auto& localSlot = tLocalCache[(address >> 4) & 255u];
     if (localSlot.epoch == epochNow && localSlot.address == address)
         return localSlot.span;
     std::lock_guard lock(state.mutex);
-    auto& cached = state.array_resolve_cache[slotIdx];
+    auto& cached = state.array_resolve_cache[(address >> 4) & 255u];
     if (cached.epoch == state.array_resolve_epoch && cached.address == address)
     {
         localSlot.address = address;

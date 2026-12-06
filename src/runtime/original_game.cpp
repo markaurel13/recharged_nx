@@ -5366,7 +5366,7 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                     if(!s_hasPrev){ s_prev=gx_now; s_framePrev=gx_now; s_winStart=gx_t0; s_framePrevT=gx_t0; s_hasPrev=true; }
                     else {
                         const double frameMs=std::chrono::duration<double,std::milli>(frameNow-s_framePrevT).count();
-                        if(charged_switch_in_match() && frameMs>18.5 && frameMs<250.0 && s_spikeCnt<120) {
+                        if(frameMs>18.5 && frameMs<250.0 && s_spikeCnt<120) {
                             ++s_spikeCnt;
                             const auto fph=[&](unsigned p){ return double(gx_now.phases[p]-s_framePrev.phases[p])/1e6; };
                             using namespace mscharged::runtime;
