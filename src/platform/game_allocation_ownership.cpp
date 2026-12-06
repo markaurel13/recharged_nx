@@ -253,30 +253,44 @@ struct Registry
         GameGraphicsArraySpan span{};
         std::uint64_t epoch = 0;
     };
-    static constexpr std::size_t kArrayResolveSets = 128;
+    static constexpr std::size_t kArrayResolveSets = 512;
     static constexpr std::size_t kArrayResolveWays = 2;
     static std::size_t ArrayResolveSetIndex(std::uintptr_t address) noexcept
     {
-        return ((address >> 4) ^ (address >> 12)) & (kArrayResolveSets - 1u);
+        return ((address >> 4) ^ (address >> 14)) & (kArrayResolveSets - 1u);
     }
     ArrayResolveSlot array_resolve_cache[kArrayResolveSets][kArrayResolveWays]{};
     std::atomic<std::uint64_t> slot_epochs[kArrayResolveSets][kArrayResolveWays]{};
     unsigned array_resolve_next_way[kArrayResolveSets]{};
     std::uint64_t array_resolve_epoch = 1;
     std::atomic<std::uint64_t> global_array_resolve_epoch{1};
-    std::uint64_t cached_page_mask = 0;
+    std::uint64_t cached_page_mask[4]{};
+    bool cached_has_pages = false;
     std::uintptr_t cached_min_addr = ~std::uintptr_t{0};
     std::uintptr_t cached_max_addr = 0;
-    static std::uint64_t PageMask(std::uintptr_t address, std::size_t bytes) noexcept
+    void MarkCachedPages(std::uintptr_t address, std::size_t bytes) noexcept
     {
-        if (!bytes) return 0;
-        const std::uintptr_t first = address >> 14;
-        const std::uintptr_t last = (address + bytes - 1) >> 14;
-        if (last - first >= 64) return ~std::uint64_t{0};
-        std::uint64_t mask = 0;
+        if (!bytes) return;
+        cached_has_pages = true;
+        const std::uintptr_t first = address >> 16;
+        const std::uintptr_t last = (address + bytes - 1) >> 16;
+        if (last - first >= 256)
+        {
+            for (auto& w : cached_page_mask) w = ~std::uint64_t{0};
+            return;
+        }
         for (std::uintptr_t p = first; p <= last; ++p)
-            mask |= (std::uint64_t{1} << (p & 63u));
-        return mask;
+            cached_page_mask[(p >> 6) & 3u] |= (std::uint64_t{1} << (p & 63u));
+    }
+    bool CachedPagesOverlap(std::uintptr_t address, std::size_t bytes) const noexcept
+    {
+        const std::uintptr_t first = address >> 16;
+        const std::uintptr_t last = (address + bytes - 1) >> 16;
+        if (last - first >= 256) return true;
+        for (std::uintptr_t p = first; p <= last; ++p)
+            if ((cached_page_mask[(p >> 6) & 3u] & (std::uint64_t{1} << (p & 63u))) != 0)
+                return true;
+        return false;
     }
     void InvalidateArrayResolveCache() noexcept
     {
@@ -286,17 +300,18 @@ struct Registry
                 for (auto& slot : set) slot.epoch = 0;
             array_resolve_epoch = 1;
         }
-        cached_page_mask = 0;
+        for (auto& w : cached_page_mask) w = 0;
+        cached_has_pages = false;
         cached_min_addr = ~std::uintptr_t{0};
         cached_max_addr = 0;
         global_array_resolve_epoch.fetch_add(1, std::memory_order_release);
     }
     void InvalidateArrayResolveRange(std::uintptr_t address, std::size_t bytes) noexcept
     {
-        if (!bytes || cached_page_mask == 0) return;
+        if (!bytes || !cached_has_pages) return;
         const std::uintptr_t end = address + bytes;
         if (end <= cached_min_addr || address >= cached_max_addr) return;
-        if ((cached_page_mask & PageMask(address, bytes)) == 0) return;
+        if (!CachedPagesOverlap(address, bytes)) return;
         for (std::size_t s = 0; s < kArrayResolveSets; ++s)
         {
             for (std::size_t w = 0; w < kArrayResolveWays; ++w)
@@ -1848,7 +1863,7 @@ GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer)
     cached.epoch = state.array_resolve_epoch;
     const std::uint64_t newSlotEpoch = state.slot_epochs[setIdx][targetWay].fetch_add(1, std::memory_order_release) + 1u;
     const std::size_t rBytes = result.bytes ? result.bytes : 1u;
-    state.cached_page_mask |= Registry::PageMask(address, rBytes);
+    state.MarkCachedPages(address, rBytes);
     if (address < state.cached_min_addr) state.cached_min_addr = address;
     if (address + rBytes > state.cached_max_addr) state.cached_max_addr = address + rBytes;
     auto& localSlot = tLocalCache[setIdx][targetWay];
