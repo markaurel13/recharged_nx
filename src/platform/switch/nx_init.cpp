@@ -402,8 +402,10 @@ extern "C" void charged_switch_end_startup_boost(void)
 // GPU, while the CPU reads and sets up the next scene.
 extern "C" void charged_switch_follow_loading(unsigned task_state)
 {
+    // Exclude TASK_BOOT / TASK_CLEAN_BOOT so intro logos/movies (Next Level Games)
+    // keep full GPU clocks instead of FastLoad's 76.8 MHz GPU throttle.
     constexpr unsigned kLoading =
-        TASK_BOOT | TASK_CLEAN_BOOT | TASK_BOOT_TO_FE | TASK_FE_TO_GAME | TASK_GAME_TO_FE | TASK_BOOT_TO_GAME;
+        TASK_BOOT_TO_FE | TASK_FE_TO_GAME | TASK_GAME_TO_FE | TASK_BOOT_TO_GAME;
     SetCpuBoost((task_state & kLoading) != 0);
     static bool s_saw_to_game = false;
     if ((task_state & (TASK_FE_TO_GAME | TASK_BOOT_TO_GAME)) != 0)
