@@ -109,11 +109,12 @@ index b72248a..f942307 100644
  
  static bool sTitleDimmingTimeSet;
  
-@@ -139,6 +140,12 @@ void TitleScene::Update(float dt)
+@@ -139,6 +140,13 @@ void TitleScene::Update(float dt)
  {
      BaseSceneHandler::Update(dt);
      m_fTimeElapsed += dt;
 +#if defined(MSCHARGED_TWEAKS)
++    mscharged_tweak_note_title_frame();
 +    // Port tweak "Skip intro": the title takes input at once, and passes
 +    // itself with a single press of A (below), once per launch.
 +    if (mscharged_tweak_title_pending() && m_fTimeElapsed < 1.5f)
