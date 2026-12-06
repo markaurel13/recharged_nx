@@ -18,7 +18,7 @@ index c054003..190cd9e 100644
          int updatePeriod = cameraType == eCameraType_Gameplay ? 2 : 1;
 +#if defined(MSCHARGED_TWEAKS)
 +        if (mscharged_tweak_performance_mode())
-+            updatePeriod = cameraType == eCameraType_Gameplay ? 6 : 3;
++            updatePeriod = cameraType == eCameraType_Gameplay ? 16 : 8;
 +#endif
          ImpostorManager::GetInstance()->SetUpdatePeriod(updatePeriod);
      }
@@ -46,8 +46,8 @@ index c7f958c..4b72392 100644
 +#if defined(MSCHARGED_TWEAKS)
 +        if (mscharged_tweak_performance_mode())
 +        {
-+            rowSpacing *= 1.35f;
-+            memberSpacing *= 1.50f;
++            rowSpacing *= 1.65f;
++            memberSpacing *= 1.75f;
 +        }
 +#endif
          sNumGeneratedCrowdPoints += object->PlacePoints(&callback,
@@ -76,7 +76,7 @@ index 50cf6da..f07369e 100644
 +    // reduced sprite capture rate.
      if (mscharged_tweak_performance_mode())
 -        ImpostorManager::GetInstance()->SetEnabled(false);
-+        ImpostorManager::GetInstance()->SetImpostorSizeScale(1.12f);
++        ImpostorManager::GetInstance()->SetImpostorSizeScale(1.18f);
  #endif
  }
  
