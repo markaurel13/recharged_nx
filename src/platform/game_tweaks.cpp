@@ -8,7 +8,6 @@
 #error Game tweaks belong to the isolated original game module built with MSCHARGED_TWEAKS
 #endif
 #include "mscharged_tweaks.h"
-#include "Game/Render/StadiumLoading.h"
 #include "NL/nlLocalization.h"
 #include "platform/game_tweak_state.h"
 #include "platform/tweak_frame_state.h"
@@ -591,9 +590,7 @@ void mscharged_tweak_view_middle_span(int horizontal, int move_position, int* po
 bool mscharged_tweak_performance_match(void)
 {
 #if defined(__SWITCH__)
-    // Apply performance_mode in menus/stadium preview once the stadium world is loaded,
-    // leaving the Title Screen ("Press A") with its full ball aura/bloom intact.
-    return sPerformanceMode && (g_pGame != nullptr || IsStadiumWorldLoaded());
+    return sPerformanceMode;
 #else
     return sPerformanceMode && g_pGame != nullptr;
 #endif
