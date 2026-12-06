@@ -320,6 +320,27 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
 
     const bool perfMode = ::mscharged::g_dkPerfMode.load(std::memory_order_relaxed);
 
+    auto clampParticleOverdraw = [&](uint32_t count) -> uint32_t {
+        if (!perfMode || targetW < 1280 || !curPipe || !curPipe->hasFragment) return count;
+        const bool isBlendedParticle =
+            (curPipe->colorState.blendEnableMask & 1u) != 0u &&
+            curPipe->depthStencil.depthTestEnable == 1u &&
+            curPipe->depthStencil.depthWriteEnable == 0u;
+        if (!isBlendedParticle || curPipe->fs.wgslHash != 0xd7a811a544b5d7a7ull || count < 36u)
+            return count;
+        if (curPipe->primitive == DkPrimitive_Triangles) {
+            if ((count % 6u) == 0u) {
+                const uint32_t quads = count / 6u;
+                const uint32_t targetQuads = std::min<uint32_t>(3u, std::max<uint32_t>(2u, (quads + 5u) / 6u));
+                return targetQuads * 6u;
+            }
+            return 18u;
+        }
+        if (curPipe->primitive == DkPrimitive_TriangleStrip)
+            return 12u;
+        return count;
+    };
+
     auto beginSlowDraw = [&](uint32_t count) -> int32_t {
         if (!profileSlowDraws || slot.profSpanCount >= FrameSlot::kMaxProfSpans) return -1;
         const int32_t sdIdx = static_cast<int32_t>(slot.profSpanCount++);
@@ -436,8 +457,9 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
         case RecordedPassCmd::Kind::Draw:
             ++g_dkCpuProf.draws;
             if (flushDrawState()) {
-                const int32_t sdIdx = beginSlowDraw(cmd.u[0]);
-                dkCmdBufDraw(cmdBuf, curPipe->primitive, cmd.u[0], cmd.u[1], cmd.u[2], cmd.u[3]);
+                const uint32_t drawCount = clampParticleOverdraw(cmd.u[0]);
+                const int32_t sdIdx = beginSlowDraw(drawCount);
+                dkCmdBufDraw(cmdBuf, curPipe->primitive, drawCount, cmd.u[1], cmd.u[2], cmd.u[3]);
                 endSlowDraw(sdIdx);
             }
             ++drawSeq;
@@ -445,20 +467,7 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
         case RecordedPassCmd::Kind::DrawIndexed:
             ++g_dkCpuProf.draws;
             if (flushDrawState() && idxBuf && !idxBuf->destroyed) {
-                uint32_t drawCount = cmd.u[0];
-                // Performance mode: cap massive full-screen blended 3D particle/trail overdraw
-                // (blend=1, depthTest=1, depthWrite=0; excludes 2D HUD/font text which has depthTest=0)
-                // in low-draw cinematic sequences (Megastrike shot & goalie save) to keep 60 FPS.
-                const bool isBlendedParticle =
-                    (curPipe->colorState.blendEnableMask & 1u) != 0u &&
-                    curPipe->depthStencil.depthTestEnable == 1u &&
-                    curPipe->depthStencil.depthWriteEnable == 0u;
-                if (perfMode && profileSlowDraws && isBlendedParticle && curPipe->hasFragment &&
-                    curPipe->fs.wgslHash == 0xd7a811a544b5d7a7ull && drawCount >= 36 && (drawCount % 6u) == 0u) {
-                    const uint32_t quads = drawCount / 6u;
-                    const uint32_t targetQuads = std::min<uint32_t>(3u, std::max<uint32_t>(2u, (quads + 5u) / 6u));
-                    drawCount = targetQuads * 6u;
-                }
+                const uint32_t drawCount = clampParticleOverdraw(cmd.u[0]);
                 const int32_t sdIdx = beginSlowDraw(drawCount);
                 dkCmdBufDrawIndexed(cmdBuf, curPipe->primitive, drawCount, cmd.u[1], cmd.u[2], cmd.i0, cmd.u[3]);
                 endSlowDraw(sdIdx);
