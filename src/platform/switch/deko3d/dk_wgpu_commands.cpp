@@ -324,8 +324,25 @@ void ExecuteRenderPass(DkWgpuDevice* dev, DkCmdBuf cmdBuf, const RecordedRenderP
         if (!perfMode || targetW < 1280 || !curPipe || !curPipe->hasFragment) return count;
         const bool isBlendedParticle =
             (curPipe->colorState.blendEnableMask & 1u) != 0u &&
-            curPipe->depthStencil.depthWriteEnable == 0u;
+            curPipe->depthStencil.depthWriteEnable == 0u &&
+            curPipe->rasterizer.cullMode != 0u;
         if (!isBlendedParticle || curPipe->fs.wgslHash != 0xd7a811a544b5d7a7ull || count < 36u)
+            return count;
+        uint16_t texW = 0, texH = 0;
+        uint8_t texMips = 0;
+        for (const auto& t : curPipe->fs.reflection.samplers) {
+            if (t.texGroup < 4 && bindGroups[t.texGroup]) {
+                const auto* tr = bindGroups[t.texGroup]->Find(t.texBinding);
+                if (tr && tr->textureView && tr->textureView->texture) {
+                    const auto* tx = tr->textureView->texture;
+                    texW = static_cast<uint16_t>(tx->width);
+                    texH = static_cast<uint16_t>(tx->height);
+                    texMips = static_cast<uint8_t>(tx->mipLevelCount);
+                    break;
+                }
+            }
+        }
+        if (texW == 0 || texW > 128u || texH > 128u || texMips < 4u)
             return count;
         if (curPipe->primitive == DkPrimitive_Triangles) {
             if ((count % 6u) == 0u) {
