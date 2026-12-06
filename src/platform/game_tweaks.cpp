@@ -591,23 +591,11 @@ void mscharged_tweak_view_middle_span(int horizontal, int move_position, int* po
 bool mscharged_tweak_performance_match(void)
 {
 #if defined(__SWITCH__)
+    // Apply performance_mode in menus/stadium preview once the stadium world is loaded,
+    // leaving the Title Screen ("Press A") with its full ball aura/bloom intact.
     return sPerformanceMode && (g_pGame != nullptr || IsStadiumWorldLoaded());
 #else
     return sPerformanceMode && g_pGame != nullptr;
-#endif
-}
-
-bool mscharged_tweak_performance_active_match(void)
-{
-    return sPerformanceMode && g_pGame != nullptr;
-}
-
-bool mscharged_tweak_performance_frontend(void)
-{
-#if defined(__SWITCH__)
-    return mscharged_tweak_performance_match() && g_pGame == nullptr;
-#else
-    return mscharged_tweak_performance_match();
 #endif
 }
 

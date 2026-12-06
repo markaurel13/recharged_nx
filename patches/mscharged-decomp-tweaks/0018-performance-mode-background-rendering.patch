@@ -59,9 +59,9 @@ index bc0e1f9..8856169 100644
 +#if defined(MSCHARGED_TWEAKS)
 +            // Performance mode: the stadium's ambient effects (view 1, created
 +            // only by WorldEffect::Emit) keep simulating, with their own random
-+            // numbers, but are not drawn in matches. Menus keep them so the
-+            // title/menu ball stays lit across all transitions.
-+            if (current->m_View != 1 || !mscharged_tweak_performance_active_match())
++            // numbers, but are not drawn. Hazard, weather and character effects
++            // use other views and stay.
++            if (current->m_View != 1 || !mscharged_tweak_performance_match())
 +#endif
          {
              renderedParticles += current->Render();
@@ -110,10 +110,10 @@ index 893aa46..1a3ff71 100644
          }
      }
  
-+#if defined(MSCHARGED_TWEAKS)
-+    // Performance mode: no bloom in matches on desktop (or heavy menus on Switch);
-+    // Switch keeps bloom during Title Screen and live matches (~0.5-3ms GPU).
-+    if (mscharged_tweak_performance_frontend())
++#if defined(MSCHARGED_TWEAKS) && !defined(__SWITCH__)
++    // Performance mode: no bloom in matches (bDisable here means the bloom
++    // chain renders, as in the original's naming). Keep bloom on Switch (~0.5ms GPU).
++    if (mscharged_tweak_performance_match())
 +        bDisable = false;
 +#endif
      if (bDisable)

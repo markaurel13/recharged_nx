@@ -16,7 +16,7 @@ new file mode 100644
 index 0000000..2748c7a
 --- /dev/null
 +++ b/include/mscharged_tweaks.h
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,265 @@
 +#ifndef MSCHARGED_TWEAKS_H
 +#define MSCHARGED_TWEAKS_H
 +
@@ -141,8 +141,6 @@ index 0000000..2748c7a
 +// random number the game or the network shares depends on what they skip.
 +bool mscharged_tweak_performance_mode(void);
 +bool mscharged_tweak_performance_match(void);
-+bool mscharged_tweak_performance_frontend(void);
-+bool mscharged_tweak_performance_active_match(void);
 +// Wider view ([display] wider_view, issue #91, a host setting outside the
 +// tweak mask): the shape of the window's picture divided by 16:9 while the
 +// picture fills a window of another shape, 1 otherwise (the game's own view).
