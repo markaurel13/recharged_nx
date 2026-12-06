@@ -356,10 +356,11 @@ index 0c2b825..bd00989 100644
  
  static void StartTrainingMatch(int pad, int captain, int stadium)
  {
-@@ -212,6 +216,11 @@ void TitleScene::Update(float dt)
+@@ -212,6 +216,12 @@ void TitleScene::Update(float dt)
          StartTrainingMatch(sTrainingPad, sTrainingCaptain, sTrainingStadium);
          sTrainingPad = -1;
      }
++    mscharged_tweak_note_title_frame();
 +    if (sReplayStart)
 +    {
 +        sReplayStart = false;
@@ -368,7 +369,7 @@ index 0c2b825..bd00989 100644
  #endif
      if (mStartedDemo)
          return;
-@@ -450,6 +459,14 @@ void TitleScene::OnControllerPointerPress(int index, void*)
+@@ -450,6 +460,14 @@ void TitleScene::OnControllerPointerPress(int index, void*)
      FEAudio::PlayAnimAudioEvent(0x55C84A9D, 0, 0, 1);
      SetPointerEnabled(1);
  #if defined(MSCHARGED_TWEAKS)
