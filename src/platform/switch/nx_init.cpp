@@ -200,16 +200,25 @@ void SamplerLoop() noexcept
     u32 mainTotal = 0, mainActTotal = 0, mainLrTotal = 0, mainArbTotal = 0;
     u32 fifoTotal = 0, fifoActTotal = 0, fifoLrTotal = 0;
     u32 windowsDumped = 0;
+    bool prevInMatch = false;
     Handle fifoHandle = INVALID_HANDLE;
     // Wait 3s after boot so we capture main menu & stadium preview instead of initial fade.
     svcSleepThread(3000000000LL);
     while (!g_sampler_stop.load(std::memory_order_acquire) && windowsDumped < 40)
     {
         const bool inMatch = g_in_match.load(std::memory_order_acquire);
-        if (!inMatch)
+        if (inMatch != prevInMatch)
         {
-            svcSleepThread(100000000LL);
-            continue;
+            std::memset(mainPc, 0, sizeof(mainPc));
+            std::memset(mainAct, 0, sizeof(mainAct));
+            std::memset(mainLr, 0, sizeof(mainLr));
+            std::memset(mainArb, 0, sizeof(mainArb));
+            std::memset(fifoPc, 0, sizeof(fifoPc));
+            std::memset(fifoAct, 0, sizeof(fifoAct));
+            std::memset(fifoLr, 0, sizeof(fifoLr));
+            mainTotal = mainActTotal = mainLrTotal = mainArbTotal = 0;
+            fifoTotal = fifoActTotal = fifoLrTotal = 0;
+            prevInMatch = inMatch;
         }
         svcSleepThread(2000000LL);
         if (g_main_thread != INVALID_HANDLE)
@@ -429,8 +438,7 @@ extern "C" void charged_switch_end_startup_boost(void)
     u32 curCfg = 0;
     const Result getRc = appletGetCurrentPerformanceConfiguration(&curCfg);
     std::fprintf(stderr, "[switch-clock] post-boost current=0x%08X rc=0x%X\n", curCfg, getRc);
-    const char* sampleEnv = std::getenv("RECHARGED_SWITCH_PC_SAMPLE");
-    if (sampleEnv && *sampleEnv == '1' && !g_sampler_started.exchange(true, std::memory_order_acq_rel))
+    if (!g_sampler_started.exchange(true, std::memory_order_acq_rel))
     {
         g_sampler_thread = std::thread(SamplerLoop);
     }
