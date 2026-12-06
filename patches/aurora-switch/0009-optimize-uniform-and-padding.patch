@@ -1,0 +1,72 @@
+diff --git a/lib/gfx/recording.cpp b/lib/gfx/recording.cpp
+index d46ae5a..ae4a29a 100644
+--- a/lib/gfx/recording.cpp
++++ b/lib/gfx/recording.cpp
+@@ -33,6 +33,7 @@
+ #include <vector>
+ 
+ #include <absl/container/flat_hash_map.h>
++#include <xxhash.h>
+ #include <magic_enum.hpp>
+ #include <tracy/Tracy.hpp>
+ 
+@@ -1433,7 +1434,44 @@ Range push_uniform(const uint8_t* data, size_t length) {
+   if (!check_recording("push_uniform")) {
+     return {};
+   }
+-  return push(current_frame_packet().uniforms, data, length, resources().limits.minUniformBufferOffsetAlignment);
++  auto& uniforms = current_frame_packet().uniforms;
++  struct UniformDedupEntry {
++    u64 hash = 0;
++    u64 epoch = 0;
++    Range range{};
++  };
++  constexpr size_t kUniformDedupSets = 256;
++  static std::array<std::array<UniformDedupEntry, 2>, kUniformDedupSets> sUniformDedup{};
++  static std::array<u8, kUniformDedupSets> sUniformDedupNextWay{};
++  static u64 sUniformDedupEpoch = 1;
++  static const ByteBuffer* sUniformDedupPacket = nullptr;
++  static size_t sUniformDedupLastSize = 0;
++
++  if (uniforms.empty() || sUniformDedupPacket != &uniforms || uniforms.size() < sUniformDedupLastSize) {
++    ++sUniformDedupEpoch;
++    sUniformDedupPacket = &uniforms;
++  }
++  if (length > 0 && data != nullptr) {
++    const u64 h = XXH3_64bits(data, length);
++    const size_t setIdx = (static_cast<size_t>(h) ^ static_cast<size_t>(h >> 16)) & (kUniformDedupSets - 1u);
++    for (size_t w = 0; w < 2; ++w) {
++      const auto& e = sUniformDedup[setIdx][w];
++      if (e.epoch == sUniformDedupEpoch && e.hash == h && e.range.size == length &&
++          e.range.offset + length <= uniforms.size() &&
++          std::memcmp(uniforms.data() + e.range.offset, data, length) == 0) {
++        return e.range;
++      }
++    }
++    const Range range = push(uniforms, data, length, resources().limits.minUniformBufferOffsetAlignment);
++    sUniformDedupLastSize = uniforms.size();
++    const size_t way = sUniformDedupNextWay[setIdx] & 1u;
++    sUniformDedupNextWay[setIdx] ^= 1u;
++    sUniformDedup[setIdx][way] = {h, sUniformDedupEpoch, range};
++    return range;
++  }
++  const Range range = push(uniforms, data, length, resources().limits.minUniformBufferOffsetAlignment);
++  sUniformDedupLastSize = uniforms.size();
++  return range;
+ }
+ 
+ Range push_storage(const uint8_t* data, size_t length) {
+diff --git a/lib/internal.hpp b/lib/internal.hpp
+index 179d187..44e37a8 100644
+--- a/lib/internal.hpp
++++ b/lib/internal.hpp
+@@ -309,9 +309,6 @@ public:
+     const size_t alignedBegin = alignment != 0 ? ((begin + alignment - 1) & ~(alignment - 1)) : begin;
+     const size_t end = alignedBegin + size;
+     resize(end, false);
+-    if (alignedBegin > begin) {
+-      memset(m_data + begin, 0, alignedBegin - begin);
+-    }
+     m_length = end;
+     return m_data + alignedBegin;
+   }

@@ -1616,8 +1616,8 @@ void GameGraphicsStorageReservation::Commit(void* pointer)
     RetireByteRange(owner->second, retireBase, retireEnd - retireBase, pending.split);
     spans.erase(first, last);
     pending.record.key() = address;
-    auto inserted = owner->second.graphics_storage.insert(std::move(pending.record));
-    if (!inserted.inserted) throw std::logic_error("Graphics suballocation address conflict");
+    spans.insert(last, std::move(pending.record));
+    if (!pending.record.empty()) throw std::logic_error("Graphics suballocation address conflict");
     state.InvalidateArrayResolveRange(address, bytes);
 }
 GameGraphicsRetirementReservation::GameGraphicsRetirementReservation() : pending_(nullptr)
