@@ -197,11 +197,10 @@ void SamplerLoop() noexcept
     Handle fifoHandle = INVALID_HANDLE;
     // Wait 3s after boot so we capture main menu & stadium preview instead of initial fade.
     svcSleepThread(3000000000LL);
-    while (!g_sampler_stop.load(std::memory_order_acquire) && windowsDumped < 8)
+    while (!g_sampler_stop.load(std::memory_order_acquire) && windowsDumped < 40)
     {
         svcSleepThread(2000000LL);
-        if (g_in_match.load(std::memory_order_acquire))
-            continue;
+        const bool inMatch = g_in_match.load(std::memory_order_acquire);
         if (g_main_thread != INVALID_HANDLE)
         {
             if (R_SUCCEEDED(svcSetThreadActivity(g_main_thread, ThreadActivity_Paused)))
@@ -236,14 +235,24 @@ void SamplerLoop() noexcept
                 svcSetThreadActivity(fifoHandle, ThreadActivity_Runnable);
             }
         }
-        if (mainTotal >= 1500)
+        if (mainTotal >= 2000)
         {
-            DumpTopPcs("pc-fe-main-act", mainAct, kCap, mainActTotal, base, ref);
-            DumpTopPcs("pc-fe-main-lr", mainLr, kCap, mainLrTotal, base, ref);
-            DumpTopPcs("pc-fe-fifo-act", fifoAct, kCap, fifoActTotal, base, ref);
-            DumpTopPcs("pc-fe-fifo-lr", fifoLr, kCap, fifoLrTotal, base, ref);
+            const char* mode = inMatch ? "match" : "fe";
+            char tag[32];
+            std::snprintf(tag, sizeof(tag), "pc-%s-main-act", mode);
+            DumpTopPcs(tag, mainAct, kCap, mainActTotal, base, ref);
+            std::snprintf(tag, sizeof(tag), "pc-%s-main-lr", mode);
+            DumpTopPcs(tag, mainLr, kCap, mainLrTotal, base, ref);
+            std::snprintf(tag, sizeof(tag), "pc-%s-fifo-act", mode);
+            DumpTopPcs(tag, fifoAct, kCap, fifoActTotal, base, ref);
+            std::snprintf(tag, sizeof(tag), "pc-%s-fifo-lr", mode);
+            DumpTopPcs(tag, fifoLr, kCap, fifoLrTotal, base, ref);
             std::memset(mainPc, 0, sizeof(mainPc));
+            std::memset(mainAct, 0, sizeof(mainAct));
+            std::memset(mainLr, 0, sizeof(mainLr));
             std::memset(fifoPc, 0, sizeof(fifoPc));
+            std::memset(fifoAct, 0, sizeof(fifoAct));
+            std::memset(fifoLr, 0, sizeof(fifoLr));
             mainTotal = mainActTotal = mainLrTotal = 0;
             fifoTotal = fifoActTotal = fifoLrTotal = 0;
             ++windowsDumped;
@@ -382,8 +391,7 @@ extern "C" void charged_switch_end_startup_boost(void)
     u32 curCfg = 0;
     const Result getRc = appletGetCurrentPerformanceConfiguration(&curCfg);
     std::fprintf(stderr, "[switch-clock] post-boost current=0x%08X rc=0x%X\n", curCfg, getRc);
-    const char* sampleEnv = std::getenv("RECHARGED_SWITCH_PC_SAMPLE");
-    if (sampleEnv && *sampleEnv == '1' && !g_sampler_started.exchange(true, std::memory_order_acq_rel))
+    if (!g_sampler_started.exchange(true, std::memory_order_acq_rel))
     {
         g_sampler_thread = std::thread(SamplerLoop);
     }
