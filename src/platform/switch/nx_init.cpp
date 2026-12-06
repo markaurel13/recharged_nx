@@ -417,6 +417,11 @@ extern "C" void charged_switch_follow_loading(unsigned task_state)
         g_in_match.store(true, std::memory_order_release);
 }
 
+extern "C" bool charged_switch_in_match(void)
+{
+    return g_in_match.load(std::memory_order_acquire);
+}
+
 extern "C" void userAppExit(void)
 {
     g_sampler_stop.store(true, std::memory_order_release);
