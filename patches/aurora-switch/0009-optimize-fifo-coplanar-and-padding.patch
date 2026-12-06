@@ -96,7 +96,7 @@ index 45efd9c..2e9f9cc 100644
 +  const bool hasPnMtxIdx = g_gxState.vtxDesc[GX_VA_PNMTXIDX] == GX_DIRECT;
 +  const auto& posArray = g_gxState.arrays[GX_VA_POS];
 +  if (descriptor != GX_DIRECT && !posArray.data) return;
-+  const float scale = format.type == GX_F32 ? 1.f : std::ldexp(1.f, -int(format.frac));
++  const float posScale = format.type == GX_F32 ? 1.f : std::ldexp(1.f, -int(format.frac));
 +  const auto projection = effective_projection();
 +
 +  const auto word = [](const u8* p, u32 count, bool littleEndian) noexcept {
@@ -135,9 +135,9 @@ index 45efd9c..2e9f9cc 100644
 +    for (u32 c = 0; c < components; ++c) {
 +      const u32 value = word(data + c * componentBytes, componentBytes, littleEndian);
 +      switch (format.type) {
-+      case GX_U8: case GX_U16: position[c] = float(value) * scale; break;
-+      case GX_S8: position[c] = float(std::bit_cast<s8>(u8(value))) * scale; break;
-+      case GX_S16: position[c] = float(std::bit_cast<s16>(u16(value))) * scale; break;
++      case GX_U8: case GX_U16: position[c] = float(value) * posScale; break;
++      case GX_S8: position[c] = float(std::bit_cast<s8>(u8(value))) * posScale; break;
++      case GX_S16: position[c] = float(std::bit_cast<s16>(u16(value))) * posScale; break;
 +      case GX_F32: position[c] = std::bit_cast<float>(value); break;
 +      default: return;
 +      }
