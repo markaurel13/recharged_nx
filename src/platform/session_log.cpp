@@ -236,7 +236,8 @@ std::size_t Pending(const Stream& stream)
 #if defined(__SWITCH__)
 struct SwitchAsyncLog
 {
-    static constexpr std::size_t kRingSize = 512 * 1024;
+    static constexpr std::size_t kRingSize = 2 * 1024 * 1024;
+    static constexpr std::size_t kFlushHighWater = kRingSize - 65536;
     std::mutex mutex;
     std::condition_variable cv;
     char ring[kRingSize]{};
@@ -272,7 +273,7 @@ void AsyncLogEnqueue(const char* ptr, std::size_t len) noexcept
         std::memcpy(g_async_log.ring, ptr + first, len - first);
     g_async_log.head = (g_async_log.head + len) % SwitchAsyncLog::kRingSize;
     g_async_log.used += len;
-    if (g_async_log.used >= 16384)
+    if (g_async_log.used >= SwitchAsyncLog::kFlushHighWater)
         g_async_log.cv.notify_one();
 }
 
@@ -302,8 +303,8 @@ void SwitchAsyncWriterLoop() noexcept
     {
         {
             std::unique_lock<std::mutex> lock(g_async_log.mutex);
-            g_async_log.cv.wait_for(lock, std::chrono::milliseconds(250), [] {
-                return g_async_log.stop || g_async_log.used >= 16384;
+            g_async_log.cv.wait(lock, [] {
+                return g_async_log.stop || g_async_log.used >= SwitchAsyncLog::kFlushHighWater;
             });
             if (g_async_log.stop && g_async_log.used == 0) break;
         }
@@ -1039,6 +1040,13 @@ bool SessionLogTimes() { return g_times; }
 void SessionLogLine(const std::string& text)
 {
     const std::string line = (g_times ? TimeStamp() : std::string()) + text + "\n";
+#if defined(__SWITCH__)
+    if (g_async_log.started && g_async_log.fd >= 0)
+    {
+        AsyncLogEnqueue(line.data(), line.size());
+        return;
+    }
+#endif
     std::fflush(nullptr);
     Drain();
     WriteLog(line.data(), line.size());
