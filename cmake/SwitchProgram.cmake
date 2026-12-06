@@ -12,6 +12,7 @@ target_link_libraries(charged_session_log PUBLIC SDL3::SDL3)
 target_include_directories(charged_session_log SYSTEM BEFORE PRIVATE src/platform/switch/include)
 
 add_executable(mscharged src/platform/switch/main.cpp src/platform/switch/nx_init.cpp
+    src/platform/switch/nx_fast_alloc.cpp
     src/platform/switch/launcher_services.cpp src/platform/switch/sqlite_vfs.c
     src/platform/switch/thp_fast_decode.cpp)
 set_target_properties(mscharged PROPERTIES OUTPUT_NAME recharged)
@@ -29,7 +30,9 @@ endif()
 # game's pipeline threads (src/platform/switch/nx_init.cpp).
 target_link_options(mscharged PRIVATE -Wl,--wrap=pthread_create -Wl,--wrap=rename -Wl,--wrap=getcwd
     -Wl,--wrap=SDL_SYS_SetThreadPriority -Wl,--wrap=svcSetThreadCoreMask
-    -Wl,--wrap=THPVideoDecode -Wl,--wrap=AuroraTHPVideoDecodeBounded)
+    -Wl,--wrap=THPVideoDecode -Wl,--wrap=AuroraTHPVideoDecodeBounded
+    -Wl,--wrap=_malloc_r -Wl,--wrap=_free_r -Wl,--wrap=_calloc_r
+    -Wl,--wrap=_realloc_r -Wl,--wrap=_memalign_r -Wl,--wrap=_malloc_usable_size_r)
 
 # Beside the program, as on PC: the renderer configurations prepared at start
 # and the overlay's font.

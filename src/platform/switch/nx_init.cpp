@@ -26,6 +26,7 @@
 // Raise libnx's nvservices transfer memory (weak default 8 MiB, ~4000 NvMap handles)
 // so large texture/shader pools never hit 0x235C (LibnxNvidiaError_SharedMemoryTooSmall).
 extern "C" u32 __nx_nv_transfermem_size = 16u * 1024u * 1024u;
+extern "C" void charged_switch_init_fast_alloc(void);
 
 namespace
 {
@@ -398,6 +399,7 @@ extern "C" void userAppInit(void)
 
     // HOME > Close asks the game to close, as closing its window does on PC.
     appletLockExit();
+    charged_switch_init_fast_alloc();
     EnsureSystemCore();
     if (const u32 strip = g_strip_mask.load(std::memory_order_relaxed))
     {
@@ -427,7 +429,8 @@ extern "C" void charged_switch_end_startup_boost(void)
     u32 curCfg = 0;
     const Result getRc = appletGetCurrentPerformanceConfiguration(&curCfg);
     std::fprintf(stderr, "[switch-clock] post-boost current=0x%08X rc=0x%X\n", curCfg, getRc);
-    if (!g_sampler_started.exchange(true, std::memory_order_acq_rel))
+    const char* sampleEnv = std::getenv("RECHARGED_SWITCH_PC_SAMPLE");
+    if (sampleEnv && *sampleEnv == '1' && !g_sampler_started.exchange(true, std::memory_order_acq_rel))
     {
         g_sampler_thread = std::thread(SamplerLoop);
     }
