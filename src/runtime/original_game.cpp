@@ -5355,12 +5355,30 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                 if(frameTiming){ if(takeStadium)frameTiming->SetArena(takeStadium()); frameTiming->EndFrame(gx_now); }
                 {
                     static mscharged::runtime::FrameTimingCounters s_prev{};
+                    static mscharged::runtime::FrameTimingCounters s_framePrev{};
                     static std::chrono::steady_clock::time_point s_winStart{};
+                    static std::chrono::steady_clock::time_point s_framePrevT{};
                     static bool s_hasPrev=false;
                     static std::uint64_t s_gameUs=0;
                     static std::uint32_t s_cnt=0;
-                    if(!s_hasPrev){ s_prev=gx_now; s_winStart=gx_t0; s_hasPrev=true; }
+                    static std::uint32_t s_spikeCnt=0;
+                    const auto frameNow=std::chrono::steady_clock::now();
+                    if(!s_hasPrev){ s_prev=gx_now; s_framePrev=gx_now; s_winStart=gx_t0; s_framePrevT=gx_t0; s_hasPrev=true; }
                     else {
+                        const double frameMs=std::chrono::duration<double,std::milli>(frameNow-s_framePrevT).count();
+                        if(frameMs>18.5 && frameMs<250.0 && s_spikeCnt<120) {
+                            ++s_spikeCnt;
+                            const auto fph=[&](unsigned p){ return double(gx_now.phases[p]-s_framePrev.phases[p])/1e6; };
+                            using namespace mscharged::runtime;
+                            std::fprintf(stderr,
+                                "[gx-spike] frame=%.2fms game=%.2f send=%.2f upd=%.2f priorW=%.2f parseW=%.2f doneW=%.2f retW=%.2f fifoCpu=%.2f renCpu=%.2f sub=%.2f gpuW=%.2f aud=%.2f\n",
+                                frameMs, double(gx_game_us)/1000.0,
+                                fph(kPhaseSend), fph(kPhaseUpdate), fph(kPhasePriorWait), fph(kPhaseParseWait),
+                                fph(kPhaseDoneWait), fph(kPhaseRetraceWait),
+                                fph(kPhaseFifoParseCpu), fph(kPhaseRenderCpu), fph(kPhaseSubmit), fph(kPhaseGpuWait),
+                                fph(kPhaseAudio));
+                        }
+                        s_framePrev=gx_now; s_framePrevT=frameNow;
                         s_gameUs+=gx_game_us;
                         if(++s_cnt>=60){
                             const auto winNow=std::chrono::steady_clock::now();

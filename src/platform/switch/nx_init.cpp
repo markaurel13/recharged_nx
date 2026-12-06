@@ -199,8 +199,13 @@ void SamplerLoop() noexcept
     svcSleepThread(3000000000LL);
     while (!g_sampler_stop.load(std::memory_order_acquire) && windowsDumped < 40)
     {
-        svcSleepThread(2000000LL);
         const bool inMatch = g_in_match.load(std::memory_order_acquire);
+        if (!inMatch)
+        {
+            svcSleepThread(100000000LL);
+            continue;
+        }
+        svcSleepThread(2000000LL);
         if (g_main_thread != INVALID_HANDLE)
         {
             if (R_SUCCEEDED(svcSetThreadActivity(g_main_thread, ThreadActivity_Paused)))
@@ -388,8 +393,7 @@ extern "C" void charged_switch_end_startup_boost(void)
     u32 curCfg = 0;
     const Result getRc = appletGetCurrentPerformanceConfiguration(&curCfg);
     std::fprintf(stderr, "[switch-clock] post-boost current=0x%08X rc=0x%X\n", curCfg, getRc);
-    const char* sampleEnv = std::getenv("RECHARGED_SWITCH_PC_SAMPLE");
-    if (sampleEnv && *sampleEnv == '1' && !g_sampler_started.exchange(true, std::memory_order_acq_rel))
+    if (!g_sampler_started.exchange(true, std::memory_order_acq_rel))
     {
         g_sampler_thread = std::thread(SamplerLoop);
     }
