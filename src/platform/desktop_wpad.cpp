@@ -156,7 +156,17 @@ bool SDLCALL Rumble(void* opaque, Uint16 low, Uint16 high) {
         low = scale(low);
         high = scale(high);
 #if defined(__SWITCH__)
-        return SDL_RumbleGamepad(device.input, low, high, (low || high) ? 2000u : 0);
+        static Uint32 sLastRumbleId = 0;
+        static bool sLastRumbleOn = false;
+        const bool on = (low || high);
+        if (on != sLastRumbleOn || (on && device.input_id != sLastRumbleId)) {
+            sLastRumbleOn = on;
+            sLastRumbleId = device.input_id;
+            SDL_Log("[switch-rumble] ch=%d id=%u name='%s' on=%d",
+                    device.channel, unsigned(device.input_id),
+                    SDL_GetGamepadName(device.input) ? SDL_GetGamepadName(device.input) : "?", on ? 1 : 0);
+        }
+        return SDL_RumbleGamepad(device.input, low, high, on ? 2000u : 0);
 #else
         return SDL_RumbleGamepad(device.input, low, high, (low || high) ? 0xffffffffu : 0);
 #endif
@@ -214,6 +224,9 @@ void Retire(std::unique_ptr<Device>& device) {
     device->virtual_joystick = nullptr;
     Require(SDL_DetachVirtualJoystick(id), "Retire desktop virtual core-Wii device");
     if (device->input) {
+        SDL_Log("[switch-pad] Retire ch=%d id=%u name='%s'",
+                device->channel, unsigned(device->input_id),
+                SDL_GetGamepadName(device->input) ? SDL_GetGamepadName(device->input) : "?");
         SDL_RumbleGamepad(device->input, 0, 0, 0);
         SDL_CloseGamepad(device->input);
     }
