@@ -557,7 +557,7 @@ MemoryStorageSpans::iterator ContainingMemory(Allocation& allocation, std::uintp
     return candidate;
 }
 void ValidateMemoryExtent(Allocation& allocation,std::uintptr_t address,std::size_t count) {
-    if(!count)return;
+    if(!count || allocation.memory_storage.empty())return;
     if(ContainingMemory(allocation,address,count)!=allocation.memory_storage.end())return;
     auto next=allocation.memory_storage.lower_bound(address);
     if(next!=allocation.memory_storage.end() && next->first-address<count)
@@ -662,6 +662,7 @@ ByteSpans::node_type ReservedByteNode()
 void RetireCompletedByteRange(Allocation& owner, std::uintptr_t address, std::size_t bytes,
                               ByteSpans::node_type& split)
 {
+    if (owner.byte_spans.empty() || !bytes) return;
     const auto end = address + bytes;
     // Completed spans are disjoint. Only the predecessor and spans starting
     // before the retired end can overlap; retain unrelated nodes in place.
@@ -703,10 +704,16 @@ void RetireByteRange(Allocation& owner, std::uintptr_t address, std::size_t byte
 {
     State().InvalidateArrayResolveRange(address, bytes);
     RetireCompletedByteRange(owner, address, bytes, split);
-    for (auto i = owner.pending_writes.begin(); i != owner.pending_writes.end();)
+    if (!owner.pending_writes.empty() && bytes)
     {
-        if (Overlaps(i->first, i->second.bytes, address, bytes)) i = owner.pending_writes.erase(i);
-        else ++i;
+        const auto end = address + bytes;
+        auto i = owner.pending_writes.upper_bound(address);
+        if (i != owner.pending_writes.begin()) --i;
+        while (i != owner.pending_writes.end() && i->first < end)
+        {
+            if (Overlaps(i->first, i->second.bytes, address, bytes)) i = owner.pending_writes.erase(i);
+            else ++i;
+        }
     }
 }
 struct PendingNativeBacking {
@@ -1613,12 +1620,13 @@ void GameGraphicsStorageReservation::Commit(void* pointer)
     Preserve(state, owner);
     // Evicted rewound storage takes its stale completed bytes with it. The
     // union is contiguous, so the one reserved split node still suffices.
+    // RetireByteRange also invalidates the array resolve cache for [retireBase, retireEnd),
+    // which already covers [address, address + bytes).
     RetireByteRange(owner->second, retireBase, retireEnd - retireBase, pending.split);
     spans.erase(first, last);
     pending.record.key() = address;
     spans.insert(last, std::move(pending.record));
     if (!pending.record.empty()) throw std::logic_error("Graphics suballocation address conflict");
-    state.InvalidateArrayResolveRange(address, bytes);
 }
 GameGraphicsRetirementReservation::GameGraphicsRetirementReservation() : pending_(nullptr)
 {
