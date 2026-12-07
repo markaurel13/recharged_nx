@@ -4875,7 +4875,9 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                 }
             }
             const auto now=std::chrono::steady_clock::now();
+            const auto outerPace0=std::chrono::steady_clock::now();
             if(framePacing) framePacing->Update(now);
+            const auto outerPaceUs=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-outerPace0).count());
             serviceChallengeCard(now);
 #if defined(__SWITCH__)
             const auto lp_menu0=std::chrono::steady_clock::now();
@@ -4885,7 +4887,9 @@ int mscharged::RunOriginalGame(int argc, char** argv,
             s_lpMenuUs+=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-lp_menu0).count());
 #endif
 #if defined(MSCHARGED_HAS_GAME_OVERLAY)
+            std::uint64_t outerMenusUs=0, outerFeedUs=0, outerPadsUs=0;
             if(hostMenus) {
+                const auto outerMenus0=std::chrono::steady_clock::now();
                 ChargedMenuSnapshot menu{};
                 const bool known=menuSnapshot(&menu,sizeof menu);
                 if(known && menuSamples.match) menu.network_match=CHARGED_NETWORK_ONLINE;
@@ -5040,6 +5044,7 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                     if(want && !cardPrompt.answer) cardPrompt.answer=*answer;
                     else if(!want) menuSamples.prompt=false;
                 }
+                outerMenusUs=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-outerMenus0).count());
             }
             // The online pages' data comes while the menus show.
             const bool menusShown=hostMenus && hostMenus->IsShown();
@@ -5065,6 +5070,7 @@ int mscharged::RunOriginalGame(int argc, char** argv,
             // box about friends, from each new answer of the lists: seen once
             // PRIVATE MATCH shows, never during a match.
             if(panelFeed && now-feedActivityAt>=std::chrono::milliseconds(250)) {
+                const auto outerFeed0=std::chrono::steady_clock::now();
                 feedActivityAt=now;
                 ChargedPresenceSnapshot game{};
                 const char* kind=presenceSnapshot && presenceSnapshot(&game,sizeof game)
@@ -5093,6 +5099,7 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                         texts::T("menus.status.show"),hint};
                 }
                 friendBox=std::move(box);
+                outerFeedUs=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-outerFeed0).count());
             }
             // The panel opened from its keys: the corner's hint has done its
             // job, from now on (issue #191).
@@ -5228,6 +5235,7 @@ int mscharged::RunOriginalGame(int argc, char** argv,
             if(hostOverlay) {
 #if defined(__SWITCH__)
                 {
+                    const auto outerPads0=std::chrono::steady_clock::now();
                     mscharged::g_dkPerfMode.store(launch.settings.performance_mode,std::memory_order_relaxed);
                     static bool s_fpsComboWasDown=false;
                     bool comboDown=false;
@@ -5253,6 +5261,7 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                             : std::nullopt);
                     }
                     s_fpsComboWasDown=comboDown;
+                    outerPadsUs=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-outerPads0).count());
                 }
 #endif
                 if(const auto rate=frameRate.Sample(frames,now)) hostOverlay->SetRate(*rate);
@@ -5394,9 +5403,10 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                             using namespace mscharged::runtime;
                             const auto fms=[&](unsigned p){ return double(gx_now.phases[p]-s_fPrev.phases[p])/1e6; };
                             std::fprintf(stderr,
-                                "[gx-spike] frame=%u wall=%.2fms game=%.2fms (aur=%.2f mem=%.2f pre=%.2f gap=%.2f) upd=%.2f send=%.2f priorW=%.2f parseW=%.2f doneW=%.2f retW=%.2f ren=%.2f sub=%.2f aud=%.2f aiShort=+%llu aiHeld=+%llu aiCoal=+%llu aiSkip=+%llu\n",
+                                "[gx-spike] frame=%u wall=%.2fms game=%.2fms (aur=%.2f mem=%.2f pre=%.2f pace=%.2f menus=%.2f feed=%.2f pads=%.2f gap=%.2f) upd=%.2f send=%.2f priorW=%.2f parseW=%.2f doneW=%.2f retW=%.2f ren=%.2f sub=%.2f aud=%.2f aiShort=+%llu aiHeld=+%llu aiCoal=+%llu aiSkip=+%llu\n",
                                 frames, wallDtMs, double(gx_game_us)/1000.0,
-                                double(outerAurUs)/1000.0, double(outerMemUs)/1000.0, double(outerPreUs)/1000.0, double(outerGapUs)/1000.0,
+                                double(outerAurUs)/1000.0, double(outerMemUs)/1000.0, double(outerPreUs)/1000.0,
+                                double(outerPaceUs)/1000.0, double(outerMenusUs)/1000.0, double(outerFeedUs)/1000.0, double(outerPadsUs)/1000.0, double(outerGapUs)/1000.0,
                                 fms(kPhaseUpdate), fms(kPhaseSend), fms(kPhasePriorWait), fms(kPhaseParseWait),
                                 fms(kPhaseDoneWait), fms(kPhaseRetraceWait), fms(kPhaseRender), fms(kPhaseSubmit), fms(kPhaseAudio),
                                 static_cast<unsigned long long>(aiDelivNow.sdl_short_pulls-s_fPrevAiDeliv.sdl_short_pulls),
