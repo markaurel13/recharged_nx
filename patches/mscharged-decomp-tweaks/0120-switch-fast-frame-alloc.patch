@@ -35,8 +35,7 @@ index 234ae9e..b8c1d42 100644
  #endif
  }
  
-@@ -198,9 +209,12 @@ bool glxInitMemory(
- 
+@@ -199,8 +210,11 @@ bool glxInitMemory(
  void glplatFrameAllocNextFrame()
  {
 +#if defined(MSCHARGED_TWEAKS)
@@ -66,8 +65,7 @@ index 234ae9e..b8c1d42 100644
      GXInvalidateVtxCache();
      GXInvalidateTexAll();
  #endif
-@@ -472,9 +494,12 @@ void* glplatResourceAlloc(
- 
+@@ -473,8 +495,11 @@ void* glplatResourceAlloc(
  void* glplatFrameAlloc(unsigned long size, eGLMemory memType)
  {
 +#if defined(MSCHARGED_TWEAKS)
