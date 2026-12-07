@@ -4000,6 +4000,8 @@ int mscharged::RunOriginalGame(int argc, char** argv,
             mscharged::platform::FindNativeModuleSymbol(module,"charged_take_stadium"));
         auto* logUpdTasks=reinterpret_cast<void(*)(bool)>(
             mscharged::platform::FindNativeModuleSymbol(module,"charged_log_upd_tasks"));
+        auto* isMegastrikeDefense=reinterpret_cast<bool(*)()>(
+            mscharged::platform::FindNativeModuleSymbol(module,"charged_is_megastrike_defense"));
         // The frame log also times the GX pipeline's phases (off otherwise).
 #if defined(__SWITCH__)
         aurora_set_gx_phase_timing(true);
@@ -5352,6 +5354,8 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                 }
 #endif
                 mscharged::platform::FrameFinished(); // the freeze watch (#121)
+                if(isMegastrikeDefense)
+                    mscharged::platform::SetDesktopMegaStrikeDefense(isMegastrikeDefense());
 #if defined(__SWITCH__)
                 const auto gx_now=ReadFrameTimingCounters();
                 AuroraGXFifoBreakdown fifo_now{};

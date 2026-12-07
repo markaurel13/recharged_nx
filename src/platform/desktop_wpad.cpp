@@ -8,7 +8,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bitset>
+#if defined(__SWITCH__)
+#include <switch.h>
+#endif
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -83,6 +87,14 @@ struct State {
     std::map<SDL_JoystickID, mscharged::platform::GyroMotion> gyro_motion;
     // Height over width of the presented picture, for the gyro pointer.
     float picture_aspect = 0.75f;
+    std::atomic<bool> megastrike_defense{false};
+#if defined(__SWITCH__)
+    HidSixAxisSensorHandle handheld_sensor_handle{};
+    bool handheld_sensor_started{false};
+    u64 handheld_last_sample{0};
+    std::uint64_t handheld_ts_ns{0};
+    mscharged::platform::GyroMotion handheld_gyro{};
+#endif
     bool ready{}, focused{};
     bool mouse_known{}, mouse_inside{};
     float mouse_x{}, mouse_y{};
@@ -535,6 +547,63 @@ void UpdateGamepadShakes(Device& pad, bool focused) {
         pad.shake_held[shake] = held[shake];
     }
 }
+#if defined(__SWITCH__)
+bool ServiceSwitchHandheldGyro(State& state, bool active) {
+    const bool handheld = active && ((hidGetNpadStyleSet(HidNpadIdType_Handheld) & HidNpadStyleTag_NpadHandheld) != 0);
+    if (!handheld) {
+        if (state.handheld_sensor_started) {
+            hidStopSixAxisSensor(state.handheld_sensor_handle);
+            state.handheld_sensor_started = false;
+            state.handheld_last_sample = 0;
+            state.handheld_ts_ns = 0;
+            state.handheld_gyro = {};
+        }
+        return false;
+    }
+    if (!state.handheld_sensor_started) {
+        HidSixAxisSensorHandle handle{};
+        if (R_FAILED(hidGetSixAxisSensorHandles(&handle, 1, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld)) ||
+            R_FAILED(hidStartSixAxisSensor(handle))) {
+            return false;
+        }
+        state.handheld_sensor_handle = handle;
+        state.handheld_sensor_started = true;
+        state.handheld_gyro = {};
+        state.handheld_ts_ns = armTicksToNs(armGetSystemTick());
+        HidSixAxisSensorState latest{};
+        if (hidGetSixAxisSensorStates(handle, &latest, 1) > 0)
+            state.handheld_last_sample = latest.sampling_number;
+        else
+            state.handheld_last_sample = 0;
+        return true;
+    }
+    HidSixAxisSensorState samples[8]{};
+    const size_t count = hidGetSixAxisSensorStates(state.handheld_sensor_handle, samples, 8);
+    constexpr float kTwoPi = 6.28318530718f;
+    constexpr float kGravityMs2 = 9.80665f;
+    for (int i = int(count) - 1; i >= 0; --i) {
+        const auto& s = samples[i];
+        if (s.sampling_number <= state.handheld_last_sample) continue;
+        state.handheld_last_sample = s.sampling_number;
+        const std::uint64_t dt = (s.delta_time > 0 && s.delta_time <= 100'000'000ULL)
+            ? std::uint64_t(s.delta_time) : 5'000'000ULL;
+        state.handheld_ts_ns += dt;
+        const float accel[3]{
+            s.acceleration.x * kGravityMs2,
+            s.acceleration.y * kGravityMs2,
+            s.acceleration.z * kGravityMs2,
+        };
+        const float gyro[3]{
+            s.angular_velocity.x * kTwoPi,
+            s.angular_velocity.y * kTwoPi,
+            s.angular_velocity.z * kTwoPi,
+        };
+        mscharged::platform::AddAccelReading(state.handheld_gyro, accel, state.handheld_ts_ns);
+        mscharged::platform::AddGyroReading(state.handheld_gyro, gyro, state.handheld_ts_ns);
+    }
+    return true;
+}
+#endif
 mscharged::platform::NativeDpdObservation GamepadPointer(State& state, Device& pad, bool focused, Clock::time_point now) {
     // The pointer stick (see the profile's sticks) moves across the picture:
     // pushed past the outer dead zone it crosses its width in about 0.8 s. It
@@ -548,6 +617,23 @@ mscharged::platform::NativeDpdObservation GamepadPointer(State& state, Device& p
     const bool camera = pad.channel >= 0 && WPADIsDpdEnabled(pad.channel);
     const bool camera_on = camera && !pad.pointer_camera;
     pad.pointer_camera = camera;
+#if defined(__SWITCH__)
+    const bool use_handheld_gyro = state.megastrike_defense.load(std::memory_order_relaxed) &&
+        pad.channel == 0 && pad.profile.gyro_pointer && ServiceSwitchHandheldGyro(state, true);
+    if (use_handheld_gyro) {
+        const bool recenter = focused && PadHeld(pad, mscharged::GamepadActionRecenterPointer);
+        const bool centre = (recenter && !pad.recenter_held) || camera_on;
+        auto turn = mscharged::platform::TakeGyroTurn(state.handheld_gyro, seconds);
+        if (centre) {
+            mscharged::platform::ClearGyroTurn(state.handheld_gyro);
+            pad.pointer_x = pad.pointer_y = 0.5f;
+        } else if (focused) {
+            mscharged::platform::MoveGyroPointer(pad.pointer_x, pad.pointer_y, turn, pad.profile.gyro_speed,
+                                                 state.picture_aspect);
+        }
+        pad.recenter_held = recenter;
+    } else
+#endif
     if (pad.gyro) {
         // The gyro turns the pointer like a Wii Remote. It also goes back to
         // the middle on the recentre button. Turns while the window has no
@@ -644,6 +730,10 @@ void InitializeDesktopWpad(SDL_Window* window, DesktopWpadSettings settings) {
 void ServiceDesktopWpad() {
     RequireOwner();
     auto& state = Get();
+#if defined(__SWITCH__)
+    if (!state.megastrike_defense.load(std::memory_order_relaxed))
+        ServiceSwitchHandheldGyro(state, false);
+#endif
     SDL_UpdateGamepads();
     for (auto& pad : state.pads) if (pad && !SDL_GamepadConnected(pad->input)) Retire(pad);
     if (state.settings.gamepads) {
@@ -839,10 +929,17 @@ void SetDesktopRumbleStrength(int percent) {
     RequireOwner();
     state.settings.rumble_strength = std::clamp(percent, 0, 100);
 }
+void SetDesktopMegaStrikeDefense(bool active) {
+    Get().megastrike_defense.store(active, std::memory_order_relaxed);
+}
 void ShutdownDesktopWpad() {
     auto& state = Get();
     if (!state.ready) return;
     RequireOwner();
+#if defined(__SWITCH__)
+    ServiceSwitchHandheldGyro(state, false);
+#endif
+    state.megastrike_defense.store(false, std::memory_order_relaxed);
     {
         std::lock_guard lock(state.mutex);
         state.ready = false;
