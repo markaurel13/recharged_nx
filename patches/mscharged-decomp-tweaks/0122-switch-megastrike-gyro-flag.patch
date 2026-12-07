@@ -6,7 +6,7 @@ index a425bab..76f4945 100644
  #if defined(MSCHARGED_TWEAKS)
      if (nlTaskManager::m_pInstance->mCurrentState == TASK_GAMEPLAY)
          mscharged_tweak_report_stadium(GameInfoManager::Instance()->GetStadium());
-+    extern void mscharged_tweak_report_megastrike(bool active);
++    extern "C" void mscharged_tweak_report_megastrike(bool active);
 +    mscharged_tweak_report_megastrike(bCaptainShot);
  #endif
  
