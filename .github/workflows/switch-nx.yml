@@ -2,7 +2,7 @@ name: Switch NX Build
 
 on:
   push:
-    branches: [nx-main, pr-switch-nx]
+    branches: [nx-main]
   pull_request:
   workflow_dispatch:
 
