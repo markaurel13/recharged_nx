@@ -710,7 +710,7 @@ void ServiceDesktopWpad() {
                 // A built-in layout (Default, Classic 1.1) takes this controller's own.
                 if ((*slot)->profile.follow_controller)
                     (*slot)->profile = mscharged::platform::GamepadLayoutProfile(
-                        mscharged::platform::GamepadFamilyOf(SDL_GetGamepadType(input)), (*slot)->profile.layout);
+                        SDL_GetGamepadType(input), (*slot)->profile.layout);
                 if (state.settings.gamepad_players) AttachGamepadPlayer(state, **slot, index);
             }
             catch (...) {
