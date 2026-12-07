@@ -5,11 +5,6 @@
 #include "platform/wpad_sdl.h"
 #include <revolution/wpad/WPAD.h>
 #include <SDL3/SDL.h>
-#if defined(__SWITCH__)
-extern "C" {
-#include <switch/services/hid.h>
-}
-#endif
 
 #include <algorithm>
 #include <array>
@@ -803,32 +798,8 @@ void InitializeDesktopWpad(SDL_Window* window, DesktopWpadSettings settings) {
         throw;
     }
 }
-#if defined(__SWITCH__)
-void UpdateSwitchHandheldActivation(bool shutdown) {
-    static bool s_handheldDisabled = false;
-    bool hasExternal = false;
-    if (!shutdown) {
-        for (int i = 0; i < 8; ++i) {
-            if (hidGetNpadStyleSet(static_cast<HidNpadIdType>(HidNpadIdType_No1 + i)) != 0) {
-                hasExternal = true;
-                break;
-            }
-        }
-    }
-    const bool wantDisabled = !shutdown && hasExternal;
-    if (wantDisabled != s_handheldDisabled) {
-        hidSetNpadHandheldActivationMode(
-            wantDisabled ? HidNpadHandheldActivationMode_None : HidNpadHandheldActivationMode_Dual);
-        s_handheldDisabled = wantDisabled;
-    }
-}
-#endif
-
 void ServiceDesktopWpad() {
     RequireOwner();
-#if defined(__SWITCH__)
-    UpdateSwitchHandheldActivation(false);
-#endif
     auto& state = Get();
     SDL_UpdateGamepads();
     for (auto& pad : state.pads) if (pad && !SDL_GamepadConnected(pad->input)) Retire(pad);
@@ -1349,9 +1320,6 @@ void ShutdownDesktopWpad() {
     state.capture_known = false;
     state.captured.reset();
     state.test_slot = -1;
-#if defined(__SWITCH__)
-    UpdateSwitchHandheldActivation(true);
-#endif
     RestoreBackgroundHint();
     state.window = 0;
     state.owner = {};
