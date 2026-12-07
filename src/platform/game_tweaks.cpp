@@ -9,6 +9,7 @@
 #endif
 #include "mscharged_tweaks.h"
 #include "NL/nlLocalization.h"
+#include "NL/nlTask.h"
 #include "platform/game_tweak_state.h"
 #include "platform/tweak_frame_state.h"
 
@@ -331,6 +332,54 @@ __attribute__((visibility("default"))) int charged_take_stadium(void)
     const int stadium = sStadium;
     sStadium = -1;
     return stadium;
+}
+
+extern "C" __attribute__((visibility("default"))) void charged_log_upd_tasks(bool printNow)
+{
+    struct TaskProfSlot { const char* name = nullptr; double sumMs = 0.0; };
+    static TaskProfSlot s_slots[32]{};
+    static unsigned s_frames = 0;
+
+    if (!printNow)
+    {
+        if (auto* tm = nlTaskManager::m_pInstance; tm && tm->mTaskList)
+        {
+            nlTask* first = tm->mTaskList->m_next;
+            nlTask* t = first;
+            do
+            {
+                if (t->mActiveStates & tm->mCurrentState)
+                {
+                    const char* name = t->GetName();
+                    if (name)
+                    {
+                        for (auto& slot : s_slots)
+                        {
+                            if (!slot.name) { slot.name = name; slot.sumMs += double(t->mExecutionTime); break; }
+                            if (slot.name == name || std::strcmp(slot.name, name) == 0) { slot.sumMs += double(t->mExecutionTime); break; }
+                        }
+                    }
+                }
+                t = t->m_next;
+            } while (t && t != first);
+        }
+        ++s_frames;
+        return;
+    }
+
+    const double d = s_frames > 0 ? double(s_frames) : 1.0;
+    std::fprintf(stderr, "[upd-tasks]");
+    for (auto& slot : s_slots)
+    {
+        if (slot.name)
+        {
+            const double avg = slot.sumMs / d;
+            if (avg >= 0.01) std::fprintf(stderr, " %s=%.2f", slot.name, avg);
+            slot.sumMs = 0.0;
+        }
+    }
+    std::fprintf(stderr, "\n");
+    s_frames = 0;
 }
 
 // Host entry: the disc is a European revision 1 one (tweak patch 0019).
