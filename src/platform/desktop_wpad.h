@@ -93,6 +93,4 @@ bool DesktopMousePoints();
 // controls.rumble_strength changed while the game runs (owner thread): the
 // gamepads' next rumble runs at `percent`.
 void SetDesktopRumbleStrength(int percent);
-// True while the game is in Mega Strike goalkeeper defense.
-void SetDesktopMegaStrikeDefense(bool active);
 } // namespace mscharged::platform

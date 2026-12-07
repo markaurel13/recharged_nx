@@ -334,18 +334,6 @@ __attribute__((visibility("default"))) int charged_take_stadium(void)
     return stadium;
 }
 
-static std::atomic<bool> sMegastrikeDefense{false};
-
-void mscharged_tweak_report_megastrike(bool active)
-{
-    sMegastrikeDefense.store(active, std::memory_order_relaxed);
-}
-
-extern "C" __attribute__((visibility("default"))) bool charged_is_megastrike_defense(void)
-{
-    return g_pGame != nullptr && sMegastrikeDefense.load(std::memory_order_relaxed);
-}
-
 extern "C" __attribute__((visibility("default"))) void charged_log_upd_tasks(bool printNow)
 {
     struct TaskProfSlot { const char* name = nullptr; double sumMs = 0.0; };
