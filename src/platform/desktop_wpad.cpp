@@ -634,7 +634,11 @@ mscharged::platform::NativeDpdObservation GamepadPointer(State& state, Device& p
             mscharged::platform::ClearGyroTurn(state.handheld_gyro);
             pad.pointer_x = pad.pointer_y = 0.5f;
         } else if (focused) {
-            mscharged::platform::MoveGyroPointer(pad.pointer_x, pad.pointer_y, turn, pad.profile.gyro_speed,
+            // In Handheld mode the screen moves with the controller, so 100% (25 deg)
+            // feels sluggish; 235% (~10.6 deg across the screen) feels snappy like Mario Galaxy.
+            const int handheldSpeed = pad.profile.gyro_speed == mscharged::kDefaultGyroSpeed
+                ? 235 : pad.profile.gyro_speed;
+            mscharged::platform::MoveGyroPointer(pad.pointer_x, pad.pointer_y, turn, handheldSpeed,
                                                  state.picture_aspect);
         }
         pad.recenter_held = recenter;
