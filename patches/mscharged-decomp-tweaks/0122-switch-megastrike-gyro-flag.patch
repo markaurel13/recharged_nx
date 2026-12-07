@@ -1,12 +1,22 @@
 diff --git a/src/Game/Task/GameRenderTask.cpp b/src/Game/Task/GameRenderTask.cpp
-index a425bab..76f4945 100644
+index a425bab..27b2bf2 100644
 --- a/src/Game/Task/GameRenderTask.cpp
 +++ b/src/Game/Task/GameRenderTask.cpp
-@@ -357,6 +357,8 @@ void GameRenderTask::RenderFrame(float fDeltaT, bool bPictureInPicture)
+@@ -43,6 +43,10 @@
+ #include "Game/Render/CrowdImpostorManager.h"
+ #include "Game/Render/WorldNPC.h"
+ #include "Game/ReplayManager.h"
++
++#if defined(MSCHARGED_TWEAKS)
++extern "C" void mscharged_tweak_report_megastrike(bool active);
++#endif
+ #include "Game/Task/FixedUpdateTask.h"
+ #include "Game/SharedStaticStorage.h"
+ #include "NL/MemAlloc.h"
+@@ -357,6 +361,7 @@ void GameRenderTask::RenderFrame(float fDeltaT, bool bPictureInPicture)
  #if defined(MSCHARGED_TWEAKS)
      if (nlTaskManager::m_pInstance->mCurrentState == TASK_GAMEPLAY)
          mscharged_tweak_report_stadium(GameInfoManager::Instance()->GetStadium());
-+    extern "C" void mscharged_tweak_report_megastrike(bool active);
 +    mscharged_tweak_report_megastrike(bCaptainShot);
  #endif
  
