@@ -21,6 +21,14 @@ namespace
 // Without [game] disc in recharged.ini: the first Mario Strikers Charged image
 // the game plays in its game folder (game/ beside the .nro), else the first
 // image there, whose error the game then reports.
+void EnsureDefaultSwitchConfig()
+{
+    const char* base = SDL_GetBasePath();
+    if (!base) return;
+    auto config = mscharged::LoadConfig(mscharged::DefaultConfigPath(mscharged::PathFromUtf8(base)), true);
+    if (!config.exists) mscharged::SaveConfig(config, config.settings);
+}
+
 std::filesystem::path FindGameFolderDisc()
 {
     const char* base = SDL_GetBasePath();
@@ -58,6 +66,7 @@ int main(int argc, char** argv)
     // logs/recharged.log beside the .nro, as the desktop launcher writes it:
     // it also names an exception nobody caught before the crash report.
     mscharged::platform::StartSessionLog(mscharged::build::version, argc, argv);
+    try { EnsureDefaultSwitchConfig(); } catch (...) {}
     std::vector<char*> arguments(argv, argv + argc);
     const bool given = std::any_of(arguments.begin() + 1, arguments.end(), [](const char* argument) {
         return std::string_view(argument) == "--disc" || std::string_view(argument) == "--disk";

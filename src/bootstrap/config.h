@@ -42,22 +42,29 @@ struct Settings
     // relative path counts from the settings file, like the disc.
     std::string gamecube_disc;
     std::string language = "auto";
-    int width = 1280;
-    int height = 720;
 #if defined(__SWITCH__)
+    int width = 889;
+    int height = 500;
     bool fullscreen = true; // the console's screen
 #else
+    int width = 1280;
+    int height = 720;
     bool fullscreen = false;
 #endif
     // display.fullscreen_resolution: the display mode fullscreen switches the
     // display to while the game runs ("1280x720"), or desktop (the default):
     // the display keeps its own resolution.
     std::string fullscreen_resolution = "desktop";
+#if defined(__SWITCH__)
+    bool vsync = false;
+    std::string frame_rate = "60";
+#else
     bool vsync = true;
     // display.frame_rate: original, display, unlimited or 30-1000 frames per
     // second (bootstrap/frame_rate.h). Above the original the host paces and
     // presents every frame; the game keeps its own speed.
     std::string frame_rate = "original";
+#endif
     // display.background_throttle: at most display.background_frame_rate
     // (15, 30 or 60) frames per second while the game's window is minimized
     // or another window has the focus; the full rate again at once on return.
@@ -91,7 +98,11 @@ struct Settings
     // the game module skips purely decorative work (crowd, world NPCs, ambient
     // effects, bloom, heat distortion, depth of field, stadium shadow volumes);
     // the 3D render size stays as chosen.
+#if defined(__SWITCH__)
+    bool performance_mode = true;
+#else
     bool performance_mode = false;
+#endif
     // display.antialiasing: off, fxaa, 4x (multisampling of the game's frame),
     // 4x_fxaa or 4x_ssaa (supersampling); see kAntialiasingChoices.
 #if defined(__SWITCH__)
