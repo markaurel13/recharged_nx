@@ -6,67 +6,10 @@ render slots (or belongs to a cluster); otherwise suspend capture so
 GLView does not trigger an empty EFB copy_tex pass split.
 
 diff --git a/src/Game/Render/ImpostorCharacter.cpp b/src/Game/Render/ImpostorCharacter.cpp
-index 5997f33..7e95b25 100644
+index 7629a79..7e95b25 100644
 --- a/src/Game/Render/ImpostorCharacter.cpp
 +++ b/src/Game/Render/ImpostorCharacter.cpp
-@@ -13,6 +13,13 @@
- 
- #include <math.h>
- #include "Game/TweakValue.inl"
-+#include "mscharged_tweaks.h"
-+#if defined(MSCHARGED_TWEAKS)
-+#include "NL/nlString.h"
-+
-+// Port tweak "Mirror match": copies of a character shown at once so far.
-+static int sImpostorCopies;
-+#endif
- 
- u32 gNumImpostorTextureSetsCreated;
- 
-@@ -46,6 +53,29 @@ ImpostorCharacter::ImpostorCharacter(const char* name, int budget,
- 
-     glBeginResource("ImpostorCharacter");
- 
-+#if defined(MSCHARGED_TWEAKS)
-+    // Port tweak "Mirror match": Choose Sides shows both teams' captain, so
-+    // two holograms of one character. Render targets are named after the
-+    // character: the second one would draw into the first one's, and
-+    // destroying both would free them twice. A character already shown gets
-+    // render targets of its own, named apart by a copy number.
-+    int copy = 0;
-+    if (mscharged_tweak_enabled(MSCHARGED_TWEAK_MIRROR_MATCH))
-+    {
-+        nlDLListIterator<ImpostorCharacter*> other;
-+        other = ImpostorManager::GetInstance()->mCharacters.Begin();
-+        while (other.hasNext())
-+        {
-+            if (nlStrCmp((*other)->mName, mName) == 0)
-+            {
-+                copy = ++sImpostorCopies;
-+                break;
-+            }
-+            other.Step();
-+        }
-+    }
-+#endif
-+
-     float angleDegrees = 360.0f / (float)mNumAngles;
-     u16 angleStep = DegreesToAngle(angleDegrees);
-     int j;
-@@ -62,6 +92,12 @@ ImpostorCharacter::ImpostorCharacter(const char* name, int budget,
- 
-             char nameBuffer[0x40];
-             nlSNPrintf(nameBuffer, 0x40, "Impostor-%s%d", mName, i * mNumAngles + j);
-+#if defined(MSCHARGED_TWEAKS)
-+            if (copy != 0)
-+            {
-+                nlSNPrintf(nameBuffer, 0x40, "Impostor-%s%d-copy%d", mName, i * mNumAngles + j, copy);
-+            }
-+#endif
-             sprite->Initialize(nameBuffer);
- 
-             sprite->mAngle = mBaseAngle + j * angleStep;
-@@ -208,6 +244,19 @@ void ImpostorCharacter::UpdateSprites(int period, int slot)
+@@ -244,6 +244,19 @@ void ImpostorCharacter::UpdateSprites(int period, int slot)
      while (entry != 0)
      {
          ImpostorSprite* sprite = entry->entry;
@@ -86,7 +29,7 @@ index 5997f33..7e95b25 100644
          if (sprite->mID % period == slot)
          {
              sprite->ResumeCapture();
-@@ -222,6 +271,7 @@ void ImpostorCharacter::UpdateSprites(int period, int slot)
+@@ -258,6 +271,7 @@ void ImpostorCharacter::UpdateSprites(int period, int slot)
                      sprite->mTextureIndex);
              }
          }
@@ -94,15 +37,3 @@ index 5997f33..7e95b25 100644
          else
          {
              sprite->SuspendCapture();
-@@ -303,7 +353,11 @@ AnimatedImpostorCharacter::AnimatedImpostorCharacter(
-     : ImpostorCharacter(name, budget, numAngles, numTextures, params)
- {
-     mNumModels = numTextures;
-+#if defined(MSCHARGED_NATIVE)
-+    mModels = (ImpostorModel**)nlMalloc(numTextures * sizeof(*mModels), 8, false);
-+#else
-     mModels = (ImpostorModel**)nlMalloc(numTextures * 4, 8, false);
-+#endif
-     mModels[0] = model;
-     for (int i = 1; i < numTextures; ++i)
-     {
