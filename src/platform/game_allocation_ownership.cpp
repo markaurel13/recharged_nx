@@ -247,7 +247,6 @@ struct Registry
     };
     RecordCacheSlot record_cache[16]{};
     unsigned record_cache_cursor = 0;
-    unsigned record_cache_last = 0;
     struct ArrayResolveSlot
     {
         std::uintptr_t address = 0;
@@ -351,48 +350,9 @@ struct Registry
             }
         }
     }
-    struct CachedSlotRef
-    {
-        std::size_t set_idx;
-        std::size_t way;
-        std::uint64_t slot_epoch;
-    };
-    CachedSlotRef CacheArrayResolve(std::uintptr_t address, const GameGraphicsArraySpan& result) noexcept
-    {
-        const std::size_t setIdx = ArrayResolveSetIndex(address);
-        std::size_t targetWay = kArrayResolveWays;
-        for (std::size_t w = 0; w < kArrayResolveWays; ++w)
-        {
-            if (array_resolve_cache[setIdx][w].epoch == array_resolve_epoch &&
-                array_resolve_cache[setIdx][w].address == address)
-            {
-                targetWay = w;
-                break;
-            }
-            if (targetWay == kArrayResolveWays && array_resolve_cache[setIdx][w].epoch != array_resolve_epoch)
-                targetWay = w;
-        }
-        if (targetWay == kArrayResolveWays)
-        {
-            targetWay = array_resolve_next_way[setIdx];
-            array_resolve_next_way[setIdx] = (targetWay + 1u) % kArrayResolveWays;
-        }
-        auto& cached = array_resolve_cache[setIdx][targetWay];
-        cached.address = address;
-        cached.span = result;
-        cached.epoch = array_resolve_epoch;
-        const std::uint64_t newSlotEpoch = slot_epochs[setIdx][targetWay].fetch_add(1, std::memory_order_release) + 1u;
-        const std::size_t rBytes = result.bytes ? result.bytes : 1u;
-        MarkCachedPages(address, rBytes);
-        active_sets_mask[setIdx >> 6] |= (std::uint64_t{1} << (setIdx & 63u));
-        if (address < cached_min_addr) cached_min_addr = address;
-        if (address + rBytes > cached_max_addr) cached_max_addr = address + rBytes;
-        return {setIdx, targetWay, newSlotEpoch};
-    }
     void InvalidateRecordCache() noexcept
     {
         for (auto& slot : record_cache) slot.valid = false;
-        record_cache_last = 0;
         InvalidateArrayResolveCache();
     }
 };
@@ -475,17 +435,10 @@ Records::iterator Containing(Registry& state, std::uintptr_t address, std::size_
 {
     auto& records = state.records;
     if (!count) return records.end();
-    const auto& lastSlot = state.record_cache[state.record_cache_last & 15u];
-    if (lastSlot.valid && address >= lastSlot.low && address < lastSlot.high && count <= lastSlot.high - address)
-        return lastSlot.it;
-    for (unsigned i = 0; i < 16u; ++i)
+    for (const auto& slot : state.record_cache)
     {
-        const auto& slot = state.record_cache[i];
         if (slot.valid && address >= slot.low && address < slot.high && count <= slot.high - address)
-        {
-            state.record_cache_last = i;
             return slot.it;
-        }
     }
     auto upper = records.upper_bound(address);
     auto candidate = upper;
@@ -508,13 +461,11 @@ Records::iterator Containing(Registry& state, std::uintptr_t address, std::size_
         const std::uintptr_t candEnd = candidate->first + candidate->second.bytes;
         const std::uintptr_t low = maxSkippedEnd > candidate->first ? maxSkippedEnd : candidate->first;
         const std::uintptr_t high = (upper != records.end() && upper->first < candEnd) ? upper->first : candEnd;
-        const unsigned slotIdx = state.record_cache_cursor++ & 15u;
-        auto& slot = state.record_cache[slotIdx];
+        auto& slot = state.record_cache[state.record_cache_cursor++ & 15u];
         slot.it = candidate;
         slot.low = low;
         slot.high = high;
         slot.valid = true;
-        state.record_cache_last = slotIdx;
         return candidate;
     }
     return records.end();
@@ -1752,15 +1703,9 @@ void PublishGameGraphicsNativeBytes(const void* base, const void* writtenEnd)
     auto graphics = owner->second.graphics_storage.find(address);
     if (graphics == owner->second.graphics_storage.end() || count > graphics->second.bytes)
         throw std::invalid_argument("Native stream exceeds its exact source suballocation");
-    if (!owner->second.pending_writes.empty())
-    {
-        auto it = owner->second.pending_writes.upper_bound(address);
-        if (it != owner->second.pending_writes.begin()) --it;
-        const auto endAddr = address + count;
-        for (; it != owner->second.pending_writes.end() && it->first < endAddr; ++it)
-            if (Overlaps(it->first, it->second.bytes, address, count))
-                throw std::invalid_argument("Native stream overlaps an unfinished source byte producer");
-    }
+    for (const auto& [activeBase, active] : owner->second.pending_writes)
+        if (Overlaps(activeBase, active.bytes, address, count))
+            throw std::invalid_argument("Native stream overlaps an unfinished source byte producer");
     const ByteSpan ready{count, GameByteDomain::NativePayload, address, count, graphics->second.incarnation, true};
     Preserve(state, owner);
     auto& prepared = graphics->second.native_publication;
@@ -1782,7 +1727,8 @@ void PublishGameGraphicsNativeBytes(const void* base, const void* writtenEnd)
         if (next != completed.end() && Overlaps(next->first, next->second.bytes, address, count))
             throw std::invalid_argument("Native stream publication overlaps another completed producer");
         prepared.key() = address; prepared.mapped() = ready;
-        owner->second.byte_spans.insert(next, std::move(prepared));
+        auto inserted = owner->second.byte_spans.insert(std::move(prepared));
+        if (!inserted.inserted) throw std::logic_error("Native stream publication address conflict");
     }
     else
     {
@@ -1794,14 +1740,6 @@ void PublishGameGraphicsNativeBytes(const void* base, const void* writtenEnd)
         old->second = ready; // Original repeated End/continued cursor writes are not forbidden.
     }
     state.InvalidateArrayResolveRange(address, count);
-    if (graphics->second.array_bounds.empty())
-    {
-        const std::uint16_t nativeOne = 1;
-        unsigned char nativeBytes[sizeof(nativeOne)];
-        std::memcpy(nativeBytes, &nativeOne, sizeof(nativeBytes));
-        const bool little = nativeBytes[0] == 1;
-        state.CacheArrayResolve(address, GameGraphicsArraySpan{base, count, little, DescribeGraphics(owner, graphics)});
-    }
 }
 void RegisterGameGraphicsArray(const void* pointer, std::size_t bytes)
 {
@@ -1921,7 +1859,7 @@ GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer)
         // asset bounds, even if the graphics address/incarnation is unchanged.
         if (arrayBytes && arrayBytes < bytes) bytes = arrayBytes;
     }
-    if (bytes > 1 && Containing(state, address, bytes) != owner)
+    if (Containing(state, address, bytes) != owner)
         throw std::invalid_argument("GX array crosses a live nested allocation");
     ValidateMemoryExtent(owner->second,address,bytes);
     if (!bytes || !Contains(span->second.logical_base, span->second.logical_bytes, address, bytes))
@@ -1933,12 +1871,35 @@ GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer)
     std::memcpy(nativeBytes, &nativeOne, sizeof(nativeBytes));
     const bool little = domain == GameByteDomain::NativePayload && nativeBytes[0] == 1;
     const GameGraphicsArraySpan result{pointer, bytes, little, DescribeGraphics(owner, graphics)};
-    const auto slotRef = state.CacheArrayResolve(address, result);
-    auto& localSlot = tLocalCache[slotRef.set_idx][slotRef.way];
+    std::size_t targetWay = Registry::kArrayResolveWays;
+    for (std::size_t w = 0; w < Registry::kArrayResolveWays; ++w)
+    {
+        if (state.array_resolve_cache[setIdx][w].epoch != state.array_resolve_epoch)
+        {
+            targetWay = w;
+            break;
+        }
+    }
+    if (targetWay == Registry::kArrayResolveWays)
+    {
+        targetWay = state.array_resolve_next_way[setIdx];
+        state.array_resolve_next_way[setIdx] = (targetWay + 1u) % Registry::kArrayResolveWays;
+    }
+    auto& cached = state.array_resolve_cache[setIdx][targetWay];
+    cached.address = address;
+    cached.span = result;
+    cached.epoch = state.array_resolve_epoch;
+    const std::uint64_t newSlotEpoch = state.slot_epochs[setIdx][targetWay].fetch_add(1, std::memory_order_release) + 1u;
+    const std::size_t rBytes = result.bytes ? result.bytes : 1u;
+    state.MarkCachedPages(address, rBytes);
+    state.active_sets_mask[setIdx >> 6] |= (std::uint64_t{1} << (setIdx & 63u));
+    if (address < state.cached_min_addr) state.cached_min_addr = address;
+    if (address + rBytes > state.cached_max_addr) state.cached_max_addr = address + rBytes;
+    auto& localSlot = tLocalCache[setIdx][targetWay];
     localSlot.address = address;
     localSlot.span = result;
     localSlot.epoch = state.global_array_resolve_epoch.load(std::memory_order_relaxed);
-    localSlot.slot_epoch = slotRef.slot_epoch;
+    localSlot.slot_epoch = newSlotEpoch;
     return result;
 }
 MemoryAllocator* FindGameAllocationOwner(const void* pointer)
