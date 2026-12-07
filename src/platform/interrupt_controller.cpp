@@ -6,6 +6,7 @@
 #include <dolphin/os/OSTime.h>
 
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <stdexcept>
@@ -30,6 +31,9 @@ struct Controller {
     u32 user_mask{};
     u32 current_mask{};
     u32 pending{};
+    std::atomic<bool> initialized_atomic{false};
+    std::atomic<u32> eligible_atomic{0};
+    std::atomic<std::thread::id> owner_atomic{};
     unsigned depth{};
     std::uint64_t generation{};
     std::uint64_t dispatched{};
@@ -38,6 +42,12 @@ struct Controller {
 };
 
 Controller& State() { static Controller controller; return controller; }
+
+void SyncEligible(Controller& state) noexcept {
+    state.eligible_atomic.store(
+        state.initialized ? (state.pending & ~(state.user_mask | state.current_mask)) : 0u,
+        std::memory_order_release);
+}
 
 u32 Bit(__OSInterrupt interrupt) {
     if (interrupt < 0 || interrupt >= __OS_INTERRUPT_MAX)
@@ -117,6 +127,7 @@ extern "C" OSInterruptMask __OSMaskInterrupts(OSInterruptMask mask) {
         const auto work = mask & ~(previous | state.current_mask);
         state.user_mask |= mask;
         effective = state.user_mask | state.current_mask;
+        SyncEligible(state);
         constexpr u32 dsp_group = 0x07000000;
         if (work & dsp_group) {observer=state.dsp_mask_observer;context=state.dsp_mask_context;}
     }
@@ -137,6 +148,7 @@ extern "C" OSInterruptMask __OSUnmaskInterrupts(OSInterruptMask mask) {
         const auto work = mask & (previous | state.current_mask);
         state.user_mask &= ~mask;
         effective = state.user_mask | state.current_mask;
+        SyncEligible(state);
         constexpr u32 dsp_group = 0x07000000;
         if (work & dsp_group) {observer=state.dsp_mask_observer;context=state.dsp_mask_context;}
     }
@@ -164,6 +176,7 @@ extern "C" OSInterruptMask OSSetInterruptMask(OSInterruptMask mask) {
         previous = state.current_mask;
         state.current_mask = mask;
         effective = state.user_mask | state.current_mask;
+        SyncEligible(state);
         constexpr u32 dsp_group = 0x07000000;
         if ((previous ^ mask) & dsp_group) {observer=state.dsp_mask_observer;context=state.dsp_mask_context;}
     }
@@ -215,6 +228,9 @@ void InitializeNativeInterruptController() {
     __OSLastInterruptTime = 0;
     __OSLastInterruptSrr0 = 0;
     state.initialized = true;
+    state.owner_atomic.store(state.owner, std::memory_order_relaxed);
+    state.initialized_atomic.store(true, std::memory_order_release);
+    SyncEligible(state);
 }
 
 void ShutdownNativeInterruptController() {
@@ -226,10 +242,13 @@ void ShutdownNativeInterruptController() {
     if (state.depth) throw std::logic_error("cannot shut down an active native interrupt handler");
     if (state.dsp_mask_observer) throw std::logic_error("native DSP hardware must detach before controller shutdown");
     state.initialized = false;
+    state.initialized_atomic.store(false, std::memory_order_release);
     state.handlers.fill(nullptr);
     state.pending = 0;
     state.user_mask = state.current_mask = 0;
     state.owner = {};
+    state.owner_atomic.store(state.owner, std::memory_order_relaxed);
+    SyncEligible(state);
 }
 
 NativeInterruptSource GetNativeInterruptSource(__OSInterrupt interrupt) {
@@ -250,12 +269,19 @@ bool SetNativeInterruptPending(NativeInterruptSource source, bool pending) {
     if (!state.initialized || source.generation != state.generation) return false;
     if (pending) state.pending |= bit;
     else state.pending &= ~bit;
+    SyncEligible(state);
     return true;
 }
 
 bool ServiceNativeInterruptController() {
-    NativeInterruptGuard exclusion;
+    if (!NativeInterruptsEnabled()) return false;
     auto& state = State();
+    if (state.initialized_atomic.load(std::memory_order_acquire) &&
+        state.owner_atomic.load(std::memory_order_relaxed) == std::this_thread::get_id() &&
+        state.eligible_atomic.load(std::memory_order_acquire) == 0) {
+        return false;
+    }
+    NativeInterruptGuard exclusion;
     __OSInterrupt interrupt;
     __OSInterruptHandler handler;
     {

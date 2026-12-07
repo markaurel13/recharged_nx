@@ -34,6 +34,8 @@ struct AddressSpace {
     // SDK address-map generation at which MEM1 was proven to start at start.
     mutable std::uint64_t live_generation{};
     std::map<std::uint32_t,Span> spans;
+    mutable std::map<std::uint32_t,Span>::const_iterator cached_it{};
+    mutable bool has_cached{};
 };
 AddressSpace& State() { static AddressSpace state;return state; }
 // Set while this thread holds the lock through a NativeDSPMemoryScope.
@@ -87,6 +89,17 @@ std::uint32_t Offset(const AddressSpace& state,const void* address,std::size_t b
 }
 using SpanIterator=std::map<std::uint32_t,Span>::const_iterator;
 SpanIterator FindSpan(const AddressSpace& state,std::uint32_t address,std::size_t bytes,bool writing) {
+    if (state.has_cached) {
+        const auto it=state.cached_it;
+        if (address>=it->first) {
+            const auto offset=static_cast<std::uint64_t>(address)-it->first;
+            if (offset<it->second.bytes && bytes<=it->second.bytes-offset) {
+                if (writing && !it->second.writable)
+                    throw std::invalid_argument("DSP transfer writes read-only pinned source backing");
+                return it;
+            }
+        }
+    }
     auto it=state.spans.upper_bound(address);
     if (it==state.spans.begin()) throw std::out_of_range("DSP address has no live pinned source backing");
     --it;
@@ -100,6 +113,8 @@ SpanIterator FindSpan(const AddressSpace& state,std::uint32_t address,std::size_
     }
     if (writing && !it->second.writable)
         throw std::invalid_argument("DSP transfer writes read-only pinned source backing");
+    state.cached_it=it;
+    state.has_cached=true;
     return it;
 }
 void* SpanPointer(SpanIterator it,std::uint32_t physical) {
@@ -293,7 +308,7 @@ void DetachNativeDSPMEM1() {
         throw std::logic_error("DSP memory detach requires its owner thread");
     for (const auto& [physical,span]:state.spans)
         if (span.static_identity) OSNativeUnpinAddress(span.static_identity);
-    state.spans.clear();state.attached=false;state.owner={};state.start=0;state.bytes=0;state.live_generation=0;
+    state.spans.clear();state.has_cached=false;state.attached=false;state.owner={};state.start=0;state.bytes=0;state.live_generation=0;
 }
 NativeDSPMemoryPin PinNativeDSPMEM1(const void* address,std::size_t bytes,bool writable) {
     auto& state=State();Guard guard(state);RequireOwner(state);
@@ -315,6 +330,7 @@ void ReleaseNativeDSPMemory(NativeDSPMemoryPin pin) {
         throw std::invalid_argument("DSP source pin belongs to an old memory endpoint");
     for (auto it=state.spans.begin();it!=state.spans.end();++it) {
         if (it->second.identity==pin.identity) {
+            if (state.has_cached && state.cached_it==it) state.has_cached=false;
             if (it->second.static_identity) OSNativeUnpinAddress(it->second.static_identity);
             state.spans.erase(it);return;
         }
@@ -326,9 +342,8 @@ void DSPBackendValidateMemory(NativeDSPMemoryEndpoint endpoint,std::uint32_t add
     NativePointer(state,address,bytes,writing);
 }
 namespace {
-void ReadLocked(const AddressSpace& state,std::uint32_t address,void* destination,std::size_t bytes) {
+void ReadSpanLocked(SpanIterator it,std::uint32_t address,void* destination,std::size_t bytes) {
     if (!destination && bytes) throw std::invalid_argument("DSP read destination is null");
-    const auto it=FindSpan(state,address,bytes,false);
     auto* source=SpanPointer(it,address);
     const auto& span=it->second;
     if (span.encoding==NativeDSPMemoryEncoding::RawBytes) {
@@ -343,6 +358,10 @@ void ReadLocked(const AddressSpace& state,std::uint32_t address,void* destinatio
             for (std::size_t i=0;i<bytes;++i) output[i]=base[NativeByteOffset(span.encoding,offset+i)];
     }
 }
+void ReadLocked(const AddressSpace& state,std::uint32_t address,void* destination,std::size_t bytes) {
+    if (!destination && bytes) throw std::invalid_argument("DSP read destination is null");
+    ReadSpanLocked(FindSpan(state,address,bytes,false),address,destination,bytes);
+}
 }
 void DSPBackendReadMemory(NativeDSPMemoryEndpoint endpoint,std::uint32_t address,void* destination,std::size_t bytes) {
     auto& state=State();Guard guard(state);RequireDevice(state,endpoint);
@@ -350,12 +369,19 @@ void DSPBackendReadMemory(NativeDSPMemoryEndpoint endpoint,std::uint32_t address
 }
 unsigned char DSPBackendReadSampleByte(NativeDSPMemoryEndpoint endpoint,std::uint32_t address) {
     auto& state=State();Guard guard(state);RequireDevice(state,endpoint);
+    if (state.has_cached && address>=state.cached_it->first) {
+        const auto offset=static_cast<std::uint64_t>(address)-state.cached_it->first;
+        if (offset<state.cached_it->second.bytes) {
+            unsigned char value{};ReadSpanLocked(state.cached_it,address,&value,1);return value;
+        }
+    }
     auto it=state.spans.upper_bound(address);
     if (it!=state.spans.begin()) {
         --it;
         const auto offset=static_cast<std::uint64_t>(address)-it->first;
         if (offset<it->second.bytes) {
-            unsigned char value{};ReadLocked(state,address,&value,1);return value;
+            state.cached_it=it;state.has_cached=true;
+            unsigned char value{};ReadSpanLocked(it,address,&value,1);return value;
         }
         // The accelerator reads whatever physical memory follows a sample
         // allocation when a retail end address overruns it (one ADPCM frame at
@@ -372,13 +398,22 @@ std::size_t DSPBackendReadSampleBytes(NativeDSPMemoryEndpoint endpoint,std::uint
                                       unsigned char* destination,std::size_t capacity) {
     if (!destination || !capacity) throw std::invalid_argument("DSP sample window is empty");
     auto& state=State();Guard guard(state);RequireDevice(state,endpoint);
+    if (state.has_cached && address>=state.cached_it->first) {
+        const auto offset=static_cast<std::uint64_t>(address)-state.cached_it->first;
+        if (offset<state.cached_it->second.bytes) {
+            const auto count=static_cast<std::size_t>(std::min<std::uint64_t>(capacity,state.cached_it->second.bytes-offset));
+            ReadSpanLocked(state.cached_it,address,destination,count);
+            return count;
+        }
+    }
     auto it=state.spans.upper_bound(address);
     if (it!=state.spans.begin()) {
         --it;
         const auto offset=static_cast<std::uint64_t>(address)-it->first;
         if (offset<it->second.bytes) {
+            state.cached_it=it;state.has_cached=true;
             const auto count=static_cast<std::size_t>(std::min<std::uint64_t>(capacity,it->second.bytes-offset));
-            ReadLocked(state,address,destination,count);
+            ReadSpanLocked(it,address,destination,count);
             return count;
         }
         if (it->second.encoding==NativeDSPMemoryEncoding::RawBytes &&

@@ -2,6 +2,7 @@
 #include "platform/dsp_control_abi.h"
 #include "platform/interrupt_controller.h"
 #include "platform/interrupts.h"
+#include <atomic>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -17,10 +18,17 @@ struct Control {
     std::thread::id owner{};
     std::uint64_t generation{};
     std::uint16_t csr{};
+    std::atomic<std::uint64_t> status_atomic{0};
     NativeDSPMailboxEndpoint mailboxes{};
     NativeInterruptSource interrupt{},aram_interrupt{};
     NativeDSPProcessorControl processor{};
 };
+std::uint64_t PackStatus(bool connected,std::uint16_t csr,std::uint64_t generation) noexcept {
+    return ((generation&((1ULL<<47)-1))<<17)|(connected?(1ULL<<16):0ULL)|csr;
+}
+void SyncStatus(Control& state) noexcept {
+    state.status_atomic.store(PackStatus(state.connected,state.csr,state.generation),std::memory_order_release);
+}
 Control& State() {static Control state;return state;}
 void RequireCPU(const Control& state) {
     if (!state.connected || state.owner!=std::this_thread::get_id())
@@ -38,6 +46,7 @@ void Publish(Control& state,std::uint16_t next) {
     if (!SetNativeInterruptPending(state.aram_interrupt,(next&AramInterrupt) && (next&AramMask)))
         throw std::logic_error("native ARAM CSR lost its actual interrupt controller");
     state.csr=next;
+    SyncStatus(state);
 }
 void ApplyOSMask(u32 mask,void* context) {
     auto& state=*static_cast<Control*>(context);std::lock_guard lock(state.mutex);RequireCPU(state);
@@ -97,9 +106,10 @@ NativeDSPControlEndpoint AttachNativeDSPControl(NativeDSPMailboxEndpoint mailbox
         state.aram_interrupt=GetNativeInterruptSource(__OS_INTERRUPT_DSP_ARAM);
         state.csr=Halt;state.mailboxes=mailboxes;state.owner=std::this_thread::get_id();
         ++state.generation;state.connected=true;
+        SyncStatus(state);
     }
     try {AttachNativeDSPMaskObserver(ApplyOSMask,&state);}
-    catch (...) {std::lock_guard lock(state.mutex);state.connected=false;state.owner={};throw;}
+    catch (...) {std::lock_guard lock(state.mutex);state.connected=false;state.owner={};SyncStatus(state);throw;}
     return {state.generation};
 }
 void DetachNativeDSPControl() {
@@ -113,6 +123,7 @@ void DetachNativeDSPControl() {
     if (!SetNativeInterruptPending(state.aram_interrupt,false))
         throw std::logic_error("native ARAM controller disappeared before hardware drain");
     state.connected=false;state.owner={};state.csr=0;
+    SyncStatus(state);
 }
 void AttachNativeDSPProcessorControl(NativeDSPControlEndpoint endpoint,NativeDSPProcessorControl processor) {
     NativeInterruptGuard exclusion;auto& state=State();std::lock_guard lock(state.mutex);
@@ -129,8 +140,8 @@ void DetachNativeDSPProcessorControl(NativeDSPControlEndpoint endpoint,void* con
     state.processor={};
 }
 NativeDSPControlStatus GetNativeDSPControlStatus() {
-    NativeInterruptGuard exclusion;auto& state=State();std::lock_guard lock(state.mutex);
-    return {state.connected,state.csr,state.generation};
+    const auto packed=State().status_atomic.load(std::memory_order_acquire);
+    return {(packed&(1ULL<<16))!=0,static_cast<std::uint16_t>(packed&0xffffu),packed>>17};
 }
 void DSPBackendBeginBootTransfer(NativeDSPControlEndpoint endpoint,bool instruction) {
     auto& state=State();std::lock_guard lock(state.mutex);RequireDevice(state,endpoint);
