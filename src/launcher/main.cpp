@@ -29,6 +29,7 @@
 #include "launcher/mii_faces.h"
 #include "launcher/online_gate.h"
 #include "launcher/player_lineup.h"
+#include "launcher/live_games.h"
 #include "launcher/players_online.h"
 #include "launcher/release_banner.h"
 #include "launcher/release_notes_view.h"
@@ -70,6 +71,7 @@
 #include "platform/texture_packs.h"
 #include "platform/session_log.h"
 #include "platform/gamepad_bindings.h"
+#include "platform/gamepad_labels.h"
 #include "platform/graphics_cards.h"
 #include "platform/gyro_pointer.h"
 #include "platform/key_bindings.h"
@@ -96,6 +98,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -111,6 +114,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -226,7 +230,7 @@ bool ColorSwatches(const char* id, int* chosen, int count, const std::function<I
         if (n % per_row) ImGui::SameLine(0, Dp(10));
         ImGui::PushID(c);
         const ImVec2 at = ImGui::GetCursorScreenPos();
-        if (ImGui::InvisibleButton("##swatch", {size, size}))
+        if (ClickArea("##swatch", {size, size}))
         {
             changed = *chosen != c;
             *chosen = c;
@@ -380,7 +384,7 @@ bool Pills(const char* id, const std::vector<const char*>& labels, int* selected
         }
         ImGui::SetCursorScreenPos({start.x + x, start.y + y});
         ImGui::PushID(n);
-        if (ImGui::InvisibleButton("##pill", {pill, height}) && *selected != n)
+        if (ClickArea("##pill", {pill, height}) && *selected != n)
         {
             *selected = n;
             changed = true;
@@ -440,11 +444,11 @@ bool ValidProfileName(const std::string& name)
 // Events tabs); the settings that change while the game runs (the display
 // and sound, the gameplay options, the rumble...) are its OPTIONS.
 enum Page { PagePlay, PageOnlineSettings, PageRules, PageSidekicks, PageGame, PageGraphics,
-            PageControls, PageExtras, PageAdvanced, PageReplays, PageAbout, PageCount };
-constexpr const char* page_ids[] = {"play",     "online-settings", "rules",    "sidekicks", "game", "graphics",
-                                    "controls", "extras",          "advanced", "replays",   "about"};
-constexpr Icon page_icons[] = {Icon::Play,     Icon::Person, Icon::Clipboard, Icon::Pitch,   Icon::Disc, Icon::Display,
-                               Icon::Keyboard, Icon::Target, Icon::Sliders,   Icon::Archive, Icon::Info};
+            PageControls, PageExtras, PageAdvanced, PageLive, PageReplays, PageAbout, PageCount };
+constexpr const char* page_ids[] = {"play",     "online-settings", "rules",    "sidekicks", "game",    "graphics",
+                                    "controls", "extras",          "advanced", "live",      "replays", "about"};
+constexpr Icon page_icons[] = {Icon::Play,     Icon::Person, Icon::Clipboard, Icon::Pitch, Icon::Disc,    Icon::Display,
+                               Icon::Keyboard, Icon::Target, Icon::Sliders,   Icon::Live,  Icon::Archive, Icon::Info};
 static_assert(std::size(page_ids) == PageCount && std::size(page_icons) == PageCount);
 // --page's names of the pages that were merged into others.
 constexpr std::pair<const char*, int> kOldPageIds[] = {{"display", PageGraphics}, {"audio", PageGame},
@@ -461,6 +465,7 @@ const char* PageName(int page)
     case PageOnlineSettings: return texts::T("launcher.pages.player_profile");
     case PageRules: return texts::T("launcher.pages.match_rules");
     case PageSidekicks: return texts::T("launcher.pages.sidekicks");
+    case PageLive: return texts::T("launcher.pages.live");
     case PageReplays: return texts::T("launcher.pages.replays");
     case PageControls: return texts::T("launcher.pages.controls");
     case PageExtras: return texts::T("launcher.pages.extras");
@@ -504,7 +509,7 @@ constexpr int NavGroupMostPages()
     return most;
 }
 static_assert(NavGroupOf(PageOnlineSettings) == 0 && NavGroupOf(PageRules) == 0 && NavGroupOf(PageSidekicks) == 0
-              && NavGroupOf(PageReplays) == -1 && NavGroupOf(PageGame) == -1 && NavGroupOf(PageGraphics) == 1
+              && NavGroupOf(PageLive) == -1 && NavGroupOf(PageReplays) == -1 && NavGroupOf(PageGame) == -1 && NavGroupOf(PageGraphics) == 1
               && NavGroupOf(PageControls) == 1 && NavGroupOf(PageExtras) == 1 && NavGroupOf(PageAdvanced) == 1);
 constexpr bool OnlinePage(int page) { return NavGroupOf(page) == 0; }
 
@@ -530,8 +535,15 @@ struct PitchSpot
     float x, y;
 };
 PitchSpot kSidekickSpots[] = {{"", 0.44f, 0.22f}, {"", 0.44f, 0.78f}, {"", 0.27f, 0.50f}};
-PitchSpot kCaptainSpot{"", 0.76f, 0.50f}, kGoalieSpot{"", 0.075f, 0.50f};
+PitchSpot kCaptainSpot{"", 0.76f, 0.50f};
 static_assert(std::size(kSidekickSpots) == mscharged::platform::kSidekickSlots);
+
+// The tint that draws a picture in its own colours (Col dims it on a disabled page).
+constexpr ImVec4 kOpaque{1.0f, 1.0f, 1.0f, 1.0f};
+
+// The game's sidekick icons look left: drawn mirrored (these texture
+// corners), they look right like the captains' heads, towards the attack.
+constexpr ImVec2 kMirrorUv0{1.0f, 0.0f}, kMirrorUv1{0.0f, 1.0f};
 
 // `names` over a table of the same size.
 template <std::size_t Size>
@@ -597,7 +609,6 @@ void LoadTableTexts()
     kSidekickSpots[1].role = texts::T("launcher.names.positions.right_wing");
     kSidekickSpots[2].role = texts::T("launcher.names.positions.defender");
     kCaptainSpot.role = texts::T("launcher.names.positions.captain");
-    kGoalieSpot.role = texts::T("launcher.names.positions.goalie");
 }
 
 // The sparks that crackle over the Recharged logo now and then are off for
@@ -627,6 +638,7 @@ struct Options
     bool experimental_frontend = false;
     bool experimental_options = false;
     bool direct_game = false;  // --disc without a runtime mode: the game, to play
+    bool play = false;         // --play: the game with the INI's disc, without the launcher
     bool frame_arguments = false;
     bool scene_arguments = false;
     bool standalone_assets = false;
@@ -858,6 +870,7 @@ public:
         for (auto& [id, texture] : banners_)
             if (texture) SDL_DestroyTexture(texture);
         ClearPictureTextures();
+        ClearHdTextures();
         if (header_back_) SDL_DestroyTexture(header_back_);
         if (header_front_) SDL_DestroyTexture(header_front_);
         if (header_strokes_) SDL_DestroyTexture(header_strokes_);
@@ -999,10 +1012,16 @@ public:
         ImGui::CreateContext();
         auto& io = ImGui::GetIO();
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+        // Escape and a gamepad's B keep the focus (they close dialogs and
+        // menus): a pad would otherwise lose its place on the page.
+        io.ConfigNavEscapeClearFocusItem = false;
         io.IniFilename = nullptr; // UI state must not create a public imgui.ini.
         io.LogFilename = nullptr;
         RebuildScale();
         Require(ImGui_ImplSDL3_InitForSDLRenderer(window_, renderer_), "Cannot initialize window UI");
+        // The launcher hands the gamepads to ImGui itself (FeedGamepads): the
+        // backend's own takes only the first one.
+        ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0);
         window_ui_ready_ = true;
         Require(ImGui_ImplSDLRenderer3_Init(renderer_), "Cannot initialize UI renderer");
         renderer_ui_ready_ = true;
@@ -1120,6 +1139,7 @@ public:
             UpdateMiiFaces();
             ImGui_ImplSDLRenderer3_NewFrame();
             ImGui_ImplSDL3_NewFrame();
+            FeedGamepads();
             ImGui::NewFrame();
             if (options_.smoke_test) page_ = int(frame / 4) % PageCount;
             hero_visible_ = false;
@@ -1136,7 +1156,8 @@ public:
             const bool update_settled = update_preview_ || (!UpdateBusy() && !(update_capture_install_ && update_.offer));
             const bool settled = !disc_check_.Busy() && !search_.Busy() && !library_scan_.Busy() && !candidate_.Busy()
                 && !pack_library_.Scanning() && update_settled && CompetitiveSettled() && !server_message_fetch_
-                && (!mii_faces_ || mii_faces_->Settled()) && !picture_job_.Busy() && !replay_stats_job_.Busy();
+                && (!mii_faces_ || mii_faces_->Settled()) && !picture_job_.Busy() && !hd_job_.Busy()
+                && !replay_stats_job_.Busy();
             settled_frames = settled ? settled_frames + 1 : 0;
             if (!options_.screenshot.empty() && frame >= 12 && (settled_frames >= 3 || frame > 600))
             {
@@ -1538,7 +1559,7 @@ private:
         ImGui::SetCursorScreenPos({pos.x + strip + pad_x, pos.y + pad_y});
         ImGui::SetNextWindowSizeConstraints({text_width, 0.0f}, {text_width, Dp(150)});
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4{0, 0, 0, 0});
-        ImGui::BeginChild("##message", {text_width, 0.0f}, ImGuiChildFlags_AutoResizeY);
+        ImGui::BeginChild("##message", {text_width, 0.0f}, ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_NavFlattened);
         const float notes = ImGui::GetContentRegionAvail().x - (ImGui::GetScrollMaxY() > 0 ? Dp(10) : 0);
         DrawReleaseNotes(server_message_blocks_, notes, LightNotePalette());
         ImGui::EndChild();
@@ -2053,7 +2074,7 @@ private:
     {
         const auto& fonts = CurrentFonts();
         const ImVec2 pos = ImGui::GetCursorScreenPos();
-        const bool pressed = ImGui::InvisibleButton("##update_status", size);
+        const bool pressed = ClickArea("##update_status", size);
         const bool held = ImGui::IsItemActive();
         const float hover = Animate(ImGui::GetItemID(), ImGui::IsItemHovered(), 12.0f);
         auto* draw = ImGui::GetWindowDrawList();
@@ -2123,7 +2144,7 @@ private:
     bool DrawRefreshButton(const PillLook& look, float size)
     {
         const ImVec2 pos = ImGui::GetCursorScreenPos();
-        const bool pressed = ImGui::InvisibleButton("##update_status", {size, size});
+        const bool pressed = ClickArea("##update_status", {size, size});
         const bool held = ImGui::IsItemActive();
         const float hover = Animate(ImGui::GetItemID(), ImGui::IsItemHovered(), 12.0f);
         auto* draw = ImGui::GetWindowDrawList();
@@ -2355,7 +2376,7 @@ private:
             const bool current = running && !mine.commit.empty() && build.version.commit.rfind(mine.commit, 0) == 0;
             const ImVec2 pos = ImGui::GetCursorScreenPos();
             ImGui::PushID(build.pull_request);
-            if (ImGui::InvisibleButton("##test_build", {row_width, row_height})) choice = build.pull_request;
+            if (ClickArea("##test_build", {row_width, row_height})) choice = build.pull_request;
             if (followed) ImGui::SetItemDefaultFocus();
             const float hover = Animate(ImGui::GetItemID(), ImGui::IsItemHovered() || ImGui::IsItemFocused(), 14.0f);
             ImGui::PopID();
@@ -2530,7 +2551,8 @@ private:
     static void DrawNotesPane(const std::vector<NoteBlock>& notes, float height, const char* empty)
     {
         ImGui::SetNextWindowSizeConstraints({0, Dp(24)}, {FLT_MAX, height});
-        ImGui::BeginChild("##notes", {ImGui::GetContentRegionAvail().x, 0}, ImGuiChildFlags_AutoResizeY);
+        ImGui::BeginChild("##notes", {ImGui::GetContentRegionAvail().x, 0},
+                          ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_NavFlattened);
         {
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {Dp(10), 0.0f});
             const float text_width = ImGui::GetContentRegionAvail().x - (ImGui::GetScrollMaxY() > 0 ? Dp(10) : 0);
@@ -3406,6 +3428,7 @@ private:
         }
         UpdateCompetitive();
         if (players_online_) online_count_ = players_online_->Snapshot();
+        UpdateLiveGames();
         PollServerMessage();
         if (updates_)
         {
@@ -3571,6 +3594,71 @@ private:
         SDL_free(ids);
     }
 
+    // The gamepads drive the launcher as they drive the game's own menus
+    // (#147): every one of them (ImGui's SDL backend takes the first only),
+    // the left stick as the D-pad, the right stick scrolling (KeepNavFocus).
+    // While a gamepad input is waited for (NavEnableGamepad off) they are
+    // released; while a stick preview is on screen the sticks are tested
+    // there instead (they would move the focus or a slider under it).
+    void FeedGamepads()
+    {
+        auto& io = ImGui::GetIO();
+        const bool on = (io.ConfigFlags & ImGuiConfigFlags_NavEnableGamepad) != 0;
+        const float sticks = on && !sticks_tested_ ? 1.0f : 0.0f;
+        sticks_tested_ = false;
+        if (on && std::any_of(pads_.begin(), pads_.end(), [](SDL_Gamepad* pad) { return pad != nullptr; }))
+            io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+        const auto held = [&](SDL_GamepadButton button) {
+            return on && std::any_of(pads_.begin(), pads_.end(),
+                                     [&](SDL_Gamepad* pad) { return pad && SDL_GetGamepadButton(pad, button); });
+        };
+        // How far an axis is pushed one way past `dead` (of 32767), 0 to 1.
+        const auto push = [&](SDL_GamepadAxis axis, float sign, float dead) {
+            float most = 0.0f;
+            for (auto* pad : pads_)
+                if (on && pad)
+                    most = std::max(most, std::clamp((float(SDL_GetGamepadAxis(pad, axis)) * sign - dead)
+                                                         / (32767.0f - dead), 0.0f, 1.0f));
+            return most;
+        };
+        // The left stick presses one D-pad direction at a time: pushed past
+        // half way, until it comes back under a third (no flicker between
+        // two directions on a diagonal).
+        constexpr float dead = 8000.0f; // as SDL_gamepad.h suggests
+        const float x = sticks * (push(SDL_GAMEPAD_AXIS_LEFTX, 1.0f, dead) - push(SDL_GAMEPAD_AXIS_LEFTX, -1.0f, dead));
+        const float y = sticks * (push(SDL_GAMEPAD_AXIS_LEFTY, 1.0f, dead) - push(SDL_GAMEPAD_AXIS_LEFTY, -1.0f, dead));
+        const float along[4] = {-x, x, -y, y}; // left, right, up, down
+        if (stick_direction_ >= 0 && along[stick_direction_] < 0.33f) stick_direction_ = -1;
+        for (int d = 0; d < 4 && stick_direction_ < 0; ++d)
+            if (along[d] > 0.5f && along[d] >= std::fabs(along[(d + 2) % 4])) // the other axis's push
+                stick_direction_ = d;
+        io.AddKeyEvent(ImGuiKey_GamepadDpadLeft, held(SDL_GAMEPAD_BUTTON_DPAD_LEFT) || stick_direction_ == 0);
+        io.AddKeyEvent(ImGuiKey_GamepadDpadRight, held(SDL_GAMEPAD_BUTTON_DPAD_RIGHT) || stick_direction_ == 1);
+        io.AddKeyEvent(ImGuiKey_GamepadDpadUp, held(SDL_GAMEPAD_BUTTON_DPAD_UP) || stick_direction_ == 2);
+        io.AddKeyEvent(ImGuiKey_GamepadDpadDown, held(SDL_GAMEPAD_BUTTON_DPAD_DOWN) || stick_direction_ == 3);
+        constexpr std::pair<ImGuiKey, SDL_GamepadButton> buttons[] = {
+            {ImGuiKey_GamepadStart, SDL_GAMEPAD_BUTTON_START},
+            {ImGuiKey_GamepadBack, SDL_GAMEPAD_BUTTON_BACK},
+            {ImGuiKey_GamepadFaceLeft, SDL_GAMEPAD_BUTTON_WEST},
+            {ImGuiKey_GamepadFaceRight, SDL_GAMEPAD_BUTTON_EAST},
+            {ImGuiKey_GamepadFaceUp, SDL_GAMEPAD_BUTTON_NORTH},
+            {ImGuiKey_GamepadFaceDown, SDL_GAMEPAD_BUTTON_SOUTH},
+            {ImGuiKey_GamepadL1, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER},
+            {ImGuiKey_GamepadR1, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER},
+            {ImGuiKey_GamepadL3, SDL_GAMEPAD_BUTTON_LEFT_STICK},
+            {ImGuiKey_GamepadR3, SDL_GAMEPAD_BUTTON_RIGHT_STICK}};
+        for (const auto& [key, button] : buttons) io.AddKeyEvent(key, held(button));
+        const auto analog = [&](ImGuiKey key, float value) { io.AddKeyAnalogEvent(key, value > 0.1f, value); };
+        analog(ImGuiKey_GamepadL2, push(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 1.0f, 0.0f));
+        analog(ImGuiKey_GamepadR2, push(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1.0f, 0.0f));
+        analog(ImGuiKey_GamepadRStickLeft, sticks * push(SDL_GAMEPAD_AXIS_RIGHTX, -1.0f, dead));
+        analog(ImGuiKey_GamepadRStickRight, sticks * push(SDL_GAMEPAD_AXIS_RIGHTX, 1.0f, dead));
+        analog(ImGuiKey_GamepadRStickUp, sticks * push(SDL_GAMEPAD_AXIS_RIGHTY, -1.0f, dead));
+        analog(ImGuiKey_GamepadRStickDown, sticks * push(SDL_GAMEPAD_AXIS_RIGHTY, 1.0f, dead));
+        // (No GamepadLStick keys: ImGui would scroll the page with them while
+        // the stick moves the focus.)
+    }
+
     void RefreshDisplays()
     {
         displays_.clear();
@@ -3695,8 +3783,24 @@ private:
         return launch;
     }
 
+    // Play while the launcher still resumes the online session: the player's
+    // own Mii comes with the sign-in, and a game started before it has none
+    // (RANKED then asks for a Mii). The start waits for the sign-in, at most
+    // kSignInWait (a server out of reach answers only after its timeout).
+    bool StartWaitsForSignIn() const
+    {
+        return !ReplayReady() && competitive_ && competitive_status_.state == CompetitiveService::State::Connecting
+            && (!start_after_sign_in_ || std::chrono::steady_clock::now() - *start_after_sign_in_ < kSignInWait);
+    }
+
     void Start(bool& quit)
     {
+        if (StartWaitsForSignIn())
+        {
+            if (!start_after_sign_in_) start_after_sign_in_ = std::chrono::steady_clock::now();
+            return;
+        }
+        start_after_sign_in_.reset();
         frontend_launch_ = GameLaunch();
         // A replay starts with the image it found; the game closes after it.
         if (ReplayReady())
@@ -3722,8 +3826,8 @@ private:
         }
         // A set that goes while the game runs uses the player's own Mii: the
         // chosen one, or the one made from the account (made now if it isn't
-        // there yet). Without it the game lets the player choose a Mii for
-        // the set, so Play goes on.
+        // there yet). Without it the game takes the Mii online last in it (or
+        // its first Mii), so Play goes on.
         if (ChosenOwnMii())
         {
             if (const auto own = PlayerOwnMii(); own && own->here) frontend_launch_->competitive_mii = own->id;
@@ -3755,6 +3859,7 @@ private:
         DiscInfo needs;
         fs::path image; // once found
         bool any_revision = false; // a watch ticket: any image of the release
+        std::uint32_t network_rules = 0; // a network match's rules (ReplayPlaysOn)
     };
     std::optional<PendingReplay> pending_replay_;
     // Another game of this folder runs: Play waits until it closed (the game
@@ -3886,7 +3991,7 @@ private:
         DiscInfo needs{};
         needs.game_id = info.game_id;
         needs.revision = std::uint8_t(info.revision);
-        pending_replay_ = PendingReplay{path, needs, {}};
+        pending_replay_ = PendingReplay{path, needs, {}, false, setup.online ? setup.sim_profile : 0u};
         platform::SessionLogLine("Replay asked: " + PathUtf8(path) + " (" + info.game_id + " revision "
                                  + std::to_string(info.revision) + ", recorded by " + info.build + ")");
         Notice(texts::T("launcher.replay.starting", {{"name", PathUtf8(path.filename())}}), NoticeKind::Info);
@@ -3896,34 +4001,45 @@ private:
     {
         if (!pending_replay_ || ReplayReady() || frontend_launch_) return;
         const auto& wanted = pending_replay_->needs;
-        const bool any_revision = pending_replay_->any_revision;
-        const auto fits = [&](const DiscInfo& info) {
-            return (any_revision ? info.game_id.compare(0, 4, wanted.game_id) == 0
-                                 : info.game_id == wanted.game_id && info.revision == wanted.revision)
-                && SupportedRelease(info);
+        const bool ticket = pending_replay_->any_revision;
+        // Best first: a replay file's own image, then one of the same game
+        // code (either European revision), then any whose game runs the rules
+        // its network match played by (every RANKED match's run on all). A
+        // watch ticket: an image of its release, else any (the game checks
+        // the rules of the stream).
+        const auto fits = [&](const DiscInfo& info, int pass) {
+            if (!SupportedRelease(info)) return false;
+            if (ticket) return pass == 2 || info.game_id.compare(0, 4, wanted.game_id) == 0;
+            if (pass == 0) return info.game_id == wanted.game_id && info.revision == wanted.revision;
+            return ReplayPlaysOn(wanted.game_id, wanted.revision, pass == 2 ? pending_replay_->network_rules : 0,
+                                 info);
         };
         // The chosen image's check first.
         if (disc_check_.Busy() || search_.Busy()) return;
         fs::path image;
-        if (check_.info && check_.selection == DiscSelection() && fits(*check_.info) && PinnedMissing().empty())
-            image = EffectiveLaunch().disc_path;
-        else
+        const bool chosen = check_.info && check_.selection == DiscSelection() && PinnedMissing().empty();
+        for (const int pass : {0, 1, 2})
         {
-            for (const auto& entry : library_)
-                if (entry.probe.kind == DiscProbe::Kind::Charged && fits(entry.probe.info))
-                {
-                    image = entry.path;
-                    break;
-                }
-            if (image.empty())
-            {
-                if (library_scan_.Busy()) return;
-                Notice(texts::T("launcher.replay.no_image", {{"release", RegionRevision(wanted)},
-                                                             {"id", wanted.game_id}}),
-                       NoticeKind::Error);
-                pending_replay_.reset();
-                return;
-            }
+            if (chosen && fits(*check_.info, pass)) image = EffectiveLaunch().disc_path;
+            else
+                for (const auto& entry : library_)
+                    if (entry.probe.kind == DiscProbe::Kind::Charged && fits(entry.probe.info, pass))
+                    {
+                        image = entry.path;
+                        break;
+                    }
+            if (!image.empty()) break;
+        }
+        if (image.empty())
+        {
+            if (library_scan_.Busy()) return;
+            // The region alone: a release's revisions all play its replays (a
+            // watch ticket names its release by the first 4 characters).
+            const std::string id = wanted.game_id.size() == 4 ? wanted.game_id + "01" : wanted.game_id;
+            Notice(texts::T("launcher.replay.no_image", {{"release", DiscRegionName(id)}, {"id", id}}),
+                   NoticeKind::Error);
+            pending_replay_.reset();
+            return;
         }
         pending_replay_->image = image;
         if (dirty_) play_prompt_ = true;
@@ -3949,18 +4065,29 @@ private:
             | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoBackground
             | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         ImGui::PopStyleVar();
+        TurnPageWithShoulders();
+        nav_play_ = {};
         const float sidebar = size.x < Dp(1000) ? Dp(216) : Dp(244);
         DrawSidebar(sidebar, size.y);
+        PrepareNavEnter();
         DrawMain({sidebar, 0}, {size.x - sidebar, size.y}, quit);
         if (competitive_go_)
         {
             competitive_go_ = false;
             StartSet(quit);
         }
+        // A Play that waits for the sign-in starts once it is done; a change
+        // made meanwhile (or something now in the way) takes the Play back.
+        else if (start_after_sign_in_)
+        {
+            if (dirty_ || !StartBlocker().empty()) start_after_sign_in_.reset();
+            else Start(quit);
+        }
         DrawClosePrompt(quit);
         DrawPlayPrompt(quit);
         DrawImportPrompt();
         DrawSignOutPrompt();
+        DrawTuneInPrompt();
         DrawDiscordChoice();
         DrawProfileImport();
         DrawImportedProfiles();
@@ -3977,7 +4104,193 @@ private:
             restart_ = true;
             quit = true;
         }
+        KeepNavFocus();
         ImGui::End();
+    }
+
+    // ---------------------------------------------------- keyboard and gamepad focus (#147)
+    // ImGui moves the focus between the items; these keep it useful on a
+    // launcher driven by a gamepad alone (a Steam Deck in Gaming Mode).
+
+    static bool DialogOpen()
+    {
+        return ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    }
+
+    // Where the focus goes home to: the Play button on the Play page, else the
+    // page's row in the sidebar.
+    NavTarget NavHome() const { return page_ == PagePlay && nav_play_.id ? nav_play_ : nav_rows_[page_]; }
+
+    bool NavOnSidebar(ImGuiID id) const
+    {
+        return id && std::any_of(std::begin(nav_rows_), std::end(nav_rows_),
+                                 [&](const NavTarget& row) { return row.id == id; });
+    }
+
+    // Puts the focus on `target` (an item of the launcher window drawn this
+    // frame), shown if it was shown or `show`; any move or init on its way is
+    // dropped.
+    static void FocusNav(const NavTarget& target, bool show)
+    {
+        ImGuiContext& g = *GImGui;
+        ImGuiWindow* window = ImGui::GetCurrentWindow();
+        const bool shown = g.NavCursorVisible;
+        ImGui::SetFocusID(target.id, window);
+        window->NavRectRel[ImGuiNavLayer_Main] = ImGui::WindowRectAbsToRel(window, ImRect(target.min, target.max));
+        g.NavInitRequest = false;
+        g.NavInitResult.ID = 0;
+        ImGui::NavMoveRequestCancel();
+        if (shown || show) ImGui::SetNavCursorVisibleAfterMove();
+    }
+
+    // LB and RB turn to the previous and next page, as the sidebar lists them
+    // (the Online pages only when they can open), and the focus follows
+    // (NavHome).
+    void TurnPageWithShoulders()
+    {
+        const bool back = ImGui::IsKeyPressed(ImGuiKey_GamepadL1), next = ImGui::IsKeyPressed(ImGuiKey_GamepadR1);
+        if (back == next || GImGui->ActiveId != 0 || DialogOpen() || gyro_preview_pad_) return;
+        const bool online = OnlineBlocker().empty();
+        int page = page_;
+        do page = (page + (next ? 1 : PageCount - 1)) % PageCount;
+        while (!online && OnlinePage(page) && page != page_);
+        page_ = page;
+        nav_follow_ = 0;
+        nav_follow_until_ = ImGui::GetTime() + 0.6;
+    }
+
+    // Right from a sidebar row finds nothing beside it when the page's items
+    // are all higher or lower (a short page): ImGui then also looks for the
+    // page's first item (KeepNavFocus takes it).
+    void PrepareNavEnter()
+    {
+        ImGuiContext& g = *GImGui;
+        nav_enter_ = g.NavMoveScoringItems && g.NavMoveDir == ImGuiDir_Right && !g.NavInitRequest
+            && NavOnSidebar(g.NavId) && !DialogOpen();
+        if (!nav_enter_) return;
+        g.NavInitRequest = g.NavInitRequestFromMove = true;
+        g.NavInitResult.ID = 0;
+    }
+
+    void KeepNavFocus()
+    {
+        ImGuiContext& g = *GImGui;
+        ImGuiWindow* window = ImGui::GetCurrentWindow();
+        const bool was_active = nav_last_active_ != 0;
+        nav_last_active_ = g.ActiveId;
+        const int drawn = nav_drawn_page_, before = nav_page_;
+        nav_page_ = drawn;
+        nav_drawn_page_ = -1;
+        ImGuiWindow* page_window = nav_page_window_;
+        nav_page_window_ = nullptr;
+        // ImGui keeps where moves came from (to stay in a column or row)
+        // relative to the window the focus was in, and reads it relative to
+        // the one it is in: across the sidebar and the cards (each its own
+        // window) a move then aims far off and finds nothing. Start afresh
+        // in each window.
+        if (g.NavWindow != nav_window_)
+        {
+            nav_window_ = g.NavWindow;
+            if (nav_window_)
+            {
+                ImGui::NavClearPreferredPosForAxis(ImGuiAxis_X);
+                ImGui::NavClearPreferredPosForAxis(ImGuiAxis_Y);
+            }
+        }
+        // B (or Escape) not taken by the page (ReplayStatsView).
+        const bool cancel = (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)
+                             || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) && !nav_cancel_taken_;
+        nav_cancel_taken_ = false;
+        if (nav_enter_)
+        {
+            nav_enter_ = false;
+            if (g.NavMoveResultLocal.ID == 0 && g.NavMoveResultOther.ID == 0 && g.NavInitResult.ID != 0)
+                g.NavMoveResultLocal = g.NavInitResult;
+            g.NavInitRequest = g.NavInitRequestFromMove = false;
+            g.NavInitResult.ID = 0;
+        }
+
+        // A (or Space) while the focus is hidden shows it, in sight: ImGui
+        // acts only on a shown focus, so the next press acts.
+        if (g.ActiveId == 0 && g.NavId != 0 && !g.NavCursorVisible && g.NavWindow
+            && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Space, false)))
+        {
+            ImGui::SetNavCursorVisibleAfterMove();
+            ImGui::ScrollToRectEx(g.NavWindow,
+                                  ImGui::WindowRectRelToAbs(g.NavWindow, g.NavWindow->NavRectRel[ImGuiNavLayer_Main]));
+            nav_scrolled_ = nullptr;
+        }
+
+        // (A dialog closed: ImGui puts the focus back where it was.)
+        const bool dialog = nav_dialog_;
+        nav_dialog_ = DialogOpen();
+        if (nav_dialog_ || dialog || g.ActiveId != 0 || was_active) return;
+        if (g.NavWindow && g.NavWindow->RootWindowForNav != window) return;
+
+        // The right stick scrolls what has the focus (a list), else the page.
+        // The focus stays, hidden (its tooltip too); the next move starts
+        // from the part in sight, as ImGui does within one window.
+        const float stick = ImGui::GetKeyData(ImGuiKey_GamepadRStickDown)->AnalogValue
+            - ImGui::GetKeyData(ImGuiKey_GamepadRStickUp)->AnalogValue;
+        if (std::fabs(stick) > 0.15f)
+        {
+            ImGuiWindow* scrolled = g.NavWindow;
+            while (scrolled && scrolled != window && scrolled->ScrollMax.y <= 0.0f) scrolled = scrolled->ParentWindow;
+            if (!scrolled || scrolled == window) scrolled = page_window;
+            if (scrolled)
+            {
+                ImGui::SetScrollY(scrolled, scrolled->Scroll.y + stick * Dp(700) * ImGui::GetIO().DeltaTime);
+                g.NavCursorVisible = false;
+                nav_scrolled_ = scrolled;
+            }
+        }
+        if (g.NavJustMovedToId) nav_scrolled_ = nullptr;
+        if (ImGuiWindow* nav = g.NavWindow;
+            nav_scrolled_ && nav && ImGui::IsWindowChildOf(nav, nav_scrolled_, false, false))
+        {
+            ImRect sight = nav_scrolled_->InnerClipRect;
+            const float pad = std::min(sight.GetHeight() * 0.5f, nav->FontRefSize * 0.5f);
+            sight.Min.y += pad;
+            sight.Max.y -= pad;
+            ImRect item = ImGui::WindowRectRelToAbs(nav, nav->NavRectRel[ImGuiNavLayer_Main]);
+            if (!sight.Contains(item))
+            {
+                item.ClipWithFull({{-FLT_MAX, sight.Min.y}, {FLT_MAX, sight.Max.y}});
+                nav->NavRectRel[ImGuiNavLayer_Main] = ImGui::WindowRectAbsToRel(nav, item);
+            }
+        }
+
+        const NavTarget home = NavHome();
+        if (!home.id) return;
+        // The start: the focus goes home, shown once a gamepad is there.
+        if (!nav_started_)
+        {
+            const bool pad = std::any_of(pads_.begin(), pads_.end(), [](SDL_Gamepad* p) { return p != nullptr; });
+            nav_started_ = pad || ImGui::GetTime() > 2.0;
+            if (g.NavId == 0 || (pad && g.NavId == home.id && !g.NavCursorVisible))
+            {
+                FocusNav(home, pad);
+                nav_home_ = home.id;
+                return;
+            }
+        }
+        // LB or RB: the new page's home.
+        if (ImGui::GetTime() < nav_follow_until_ && (nav_follow_ == 0 || g.NavId == nav_follow_))
+        {
+            if (home.id != g.NavId) FocusNav(home, true);
+            nav_follow_ = home.id;
+            return;
+        }
+        // No focus, or its item went with the page it was on, or B (or
+        // Escape) on the page: home. Home moved while the focus was put
+        // there (the Play button came on): along.
+        if (g.NavId != nav_home_) nav_home_ = 0;
+        if (g.NavId == 0 || (drawn != before && !g.NavIdIsAlive) || (cancel && g.NavId != home.id)
+            || (nav_home_ && nav_home_ != home.id))
+        {
+            FocusNav(home, cancel);
+            nav_home_ = home.id;
+        }
     }
 
     void DrawSidebar(float width, float height)
@@ -4030,16 +4343,29 @@ private:
                 if (blocker.empty())
                     for (int p = i; p < i + info.count; ++p) pages.push_back({PageName(p), page_icons[p], page_ == p});
                 ImGui::BeginDisabled(!blocker.empty());
+                std::vector<NavTarget> rows(1 + pages.size());
                 const int clicked = NavGroup(NavGroupName(group), info.icon, open_group == group, pages, width - Dp(24),
                                              row - Dp(4), is_online && competitive_ ? &dot : nullptr,
-                                             is_online && signed_in);
+                                             is_online && signed_in, rows.data());
                 ImGui::EndDisabled();
+                // A folded group's pages are reached through its row.
+                for (int p = i; p < i + info.count; ++p)
+                {
+                    const std::size_t at = std::size_t(1 + p - i);
+                    nav_rows_[p] = !blocker.empty() ? NavTarget{}
+                                 : at < rows.size() && rows[at].id ? rows[at]
+                                                                   : rows[0];
+                }
                 if (!blocker.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                     ImGui::SetTooltip("%s", blocker.c_str());
                 if (clicked == 0) page_ = group_page_[group];
                 if (clicked > 0) page_ = i + clicked - 1;
             }
-            else if (NavItem(PageName(i), page_icons[i], page_ == i, width - Dp(24), row - Dp(4))) page_ = i;
+            else
+            {
+                if (NavItem(PageName(i), page_icons[i], page_ == i, width - Dp(24), row - Dp(4))) page_ = i;
+                nav_rows_[i] = LastNavTarget();
+            }
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y + Dp(4));
         }
 
@@ -4073,7 +4399,7 @@ private:
         const ImVec2 pos = ImGui::GetCursorScreenPos();
         const float tracking = Dp(0.8f);
         const ImVec2 size{Dp(38) + TrackedWidth(fonts.caption, label.c_str(), tracking), Dp(26)};
-        const bool pressed = ImGui::InvisibleButton("##test_build", size);
+        const bool pressed = ClickArea("##test_build", size);
         const float hover = Animate(ImGui::GetItemID(), ImGui::IsItemHovered(), 12.0f);
         const ImVec2 max{pos.x + size.x, pos.y + size.y};
         draw->AddRectFilled(pos, max, Col(color::warning, 0.10f + 0.08f * hover), size.y * 0.5f);
@@ -4106,12 +4432,14 @@ private:
         const ImVec2 content{size.x, size.y - bar};
         // An Online page without a usable game image (it went away): the Game page.
         if (OnlinePage(page_) && !OnlineBlocker().empty()) page_ = PageGame;
+        nav_drawn_page_ = page_;
         ImGui::SetCursorPos(origin);
         if (page_ == PagePlay) DrawPlayPage(origin, content, quit);
         else
         {
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Dp(36, 30));
-            ImGui::BeginChild("##page", content, ImGuiChildFlags_AlwaysUseWindowPadding);
+            ImGui::BeginChild("##page", content, ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened);
+            nav_page_window_ = ImGui::GetCurrentWindow();
             // The Mii editor opened or closed: the page from its top.
             if (page_scroll_top_)
             {
@@ -4122,7 +4450,7 @@ private:
             const float column = std::min(available, Dp(900));
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (available - column) * 0.5f);
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
-            ImGui::BeginChild("##column", {column, 0}, ImGuiChildFlags_AutoResizeY);
+            ImGui::BeginChild("##column", {column, 0}, ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_NavFlattened);
             ImGui::BeginDisabled(!config_ok_ && page_ != PageAbout);
             if (mii_editor_.open && mii_editor_.page == page_) MiiEditorPage();
             else if (preset_edit_ && page_ == PageRules) PresetEditorPage();
@@ -4135,6 +4463,7 @@ private:
             case PageOnlineSettings: OnlineSettingsPage(); break;
             case PageControls: ControlsPage(); break;
             case PageExtras: ExtrasPage(); break;
+            case PageLive: LivePage(); break;
             case PageReplays: ReplaysPage(); break;
             case PageAdvanced: AdvancedPage(); break;
             default: AboutPage(); break;
@@ -4296,9 +4625,10 @@ private:
 
         // The Play button and, at its left, the status.
         ImGui::SetCursorScreenPos({button_x, button_y});
-        if (PrimaryButton("play", texts::T("launcher.play.button"), {button_width, button}, blocker.empty(),
-                          Icon::Play, true))
+        if (PrimaryButton("play", texts::T("launcher.play.button"), {button_width, button},
+                          blocker.empty() && !start_after_sign_in_, Icon::Play, true))
             Play(quit);
+        nav_play_ = blocker.empty() ? LastNavTarget() : NavTarget{};
         if (!blocker.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("%s", blocker.c_str());
         DrawPlayStatus(blocker, status_right, bottom, left);
@@ -4356,7 +4686,7 @@ private:
         const ImVec2 label = TextSize(fonts.caption, text.c_str());
         const ImVec2 pos = ImGui::GetCursorScreenPos();
         const ImVec2 size{layout.width, height};
-        const bool pressed = ImGui::InvisibleButton(id, size);
+        const bool pressed = ClickArea(id, size);
         const bool hovered = ImGui::IsItemHovered();
         const float hover = Animate(ImGui::GetItemID(), hovered, 12.0f);
         auto* draw = ImGui::GetWindowDrawList();
@@ -4426,6 +4756,15 @@ private:
                                                : texts::T("launcher.play.status.not_ready");
             detail = blocker;
         }
+        // Play pressed: the game starts once the online sign-in is done.
+        else if (start_after_sign_in_)
+        {
+            tint = color::info;
+            icon = Icon::None;
+            spinner = true;
+            headline = texts::T("launcher.play.status.signing_in");
+            detail = texts::T("launcher.play.status.signing_in_what");
+        }
         const bool ready = !disc_check_.Busy() && !search_.Busy() && !missing && blocker.empty() && check_.info;
         std::vector<StatusNote> notes;
         if (blocker.empty())
@@ -4490,7 +4829,8 @@ private:
             x += width + pill_space;
         }
         // Ready to play, the green button says it: only the notes then.
-        const bool quiet = blocker.empty() && !disc_check_.Busy() && !search_.Busy() && !missing;
+        const bool quiet = blocker.empty() && !disc_check_.Busy() && !search_.Busy() && !missing
+            && !start_after_sign_in_;
         float width = std::max({quiet ? 0.0f : inset + TextSize(fonts.label, headline.c_str()).x,
                                 inset + detail_size.x, widest});
         if (missing) width = most;
@@ -4608,8 +4948,8 @@ private:
             x -= Dp(140);
             ImGui::SetCursorScreenPos({x, button_y});
             const std::string blocker = PlayBlocker();
-            if (PrimaryButton("bar_play", texts::T("launcher.bottom_bar.play"), {Dp(140), button_h}, blocker.empty(),
-                              Icon::Play))
+            if (PrimaryButton("bar_play", texts::T("launcher.bottom_bar.play"), {Dp(140), button_h},
+                              blocker.empty() && !start_after_sign_in_, Icon::Play))
                 Play(quit);
             if (!blocker.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 ImGui::SetTooltip("%s", blocker.c_str());
@@ -6809,7 +7149,7 @@ private:
             if (n % std::size_t(columns)) ImGui::SameLine(0, gap);
             ImGui::PushID(int(n));
             const ImVec2 min = ImGui::GetCursorScreenPos(), max{min.x + tile, min.y + height};
-            if (ImGui::InvisibleButton("##mii", {tile, height}))
+            if (ClickArea("##mii", {tile, height}))
             {
                 chosen_id = mii.create_id;
                 clicked = true;
@@ -6948,7 +7288,7 @@ private:
         const auto& fonts = CurrentFonts();
         const float back = Dp(40);
         const ImVec2 at = ImGui::GetCursorScreenPos();
-        const bool pressed = ImGui::InvisibleButton(id, {back, back});
+        const bool pressed = ClickArea(id, {back, back});
         const bool over = ImGui::IsItemHovered();
         if (over) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         if (over) ImGui::SetTooltip("%s", texts::T("match_setup.buttons.back_without_saving"));
@@ -7055,7 +7395,8 @@ private:
         // As tall as the left column: the head stays in view while the parts scroll.
         const float panel = std::max(Dp(300), top + left_height - ImGui::GetCursorScreenPos().y);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Dp(2, 4));
-        ImGui::BeginChild("##mii_parts", {right, panel}, ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::BeginChild("##mii_parts", {right, panel},
+                          ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened);
         if (editor.section_shown != editor.section)
         {
             ImGui::SetScrollY(0.0f);
@@ -7275,7 +7616,7 @@ private:
             if (n % columns) ImGui::SameLine(0, gap);
             ImGui::PushID(v);
             const ImVec2 min = ImGui::GetCursorScreenPos(), max{min.x + tile, min.y + tile};
-            if (ImGui::InvisibleButton("##part", {tile, tile})) value = v;
+            if (ClickArea("##part", {tile, tile})) value = v;
             const bool hovered = ImGui::IsItemHovered();
             if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             const float hover = Animate(ImGui::GetItemID(), hovered, 14.0f);
@@ -8257,8 +8598,10 @@ private:
         ImGui::EndDisabled();
     }
 
-    // The twelve captains, each with the sidekicks that start with them; a
-    // dot marks a lineup that is not the game's own.
+    // The twelve captains, each with the sidekicks that start with them: the
+    // game's icons from the game image (the captain's head when the card has
+    // room for it), initials without one. A dot marks a lineup that is not
+    // the game's own.
     void CaptainGrid(const mscharged::platform::SidekickLineups& lineups)
     {
         const auto& fonts = CurrentFonts();
@@ -8266,13 +8609,13 @@ private:
         const auto standard = mscharged::platform::DefaultSidekickLineups();
         constexpr int columns = 4;
         const float gap = Dp(10), width = (ImGui::GetContentRegionAvail().x - gap * (columns - 1)) / columns,
-                    height = Dp(60);
+                    height = Dp(68), head_size = Dp(48), icon = Dp(28);
         for (int captain = 0; captain < int(lineups.size()); ++captain)
         {
             if (captain % columns) ImGui::SameLine(0, gap);
             ImGui::PushID(captain);
             const ImVec2 min = ImGui::GetCursorScreenPos(), max{min.x + width, min.y + height};
-            if (ImGui::InvisibleButton("##captain", {width, height})) lineup_captain_ = captain;
+            if (ClickArea("##captain", {width, height})) lineup_captain_ = captain;
             const bool selected = captain == lineup_captain_;
             const float hover = Animate(ImGui::GetItemID(), ImGui::IsItemHovered(), 14.0f);
             const float active = Animate(ImGui::GetID("##selected"), selected, 12.0f);
@@ -8280,13 +8623,34 @@ private:
                                 Dp(10));
             draw->AddRect(min, max, Col(Mix(color::border, color::accent, active), 0.6f + 0.4f * active), Dp(10), 0,
                           Dp(1.0f + 0.5f * active));
-            draw->PushClipRect({min.x + Dp(12), min.y}, {max.x - Dp(16), max.y}, true);
-            DrawLabel(draw, fonts.label, {min.x + Dp(12), min.y + Dp(10)},
-                      Col(Mix(color::text, color::accent_hi, active)), kCaptainNames[captain]);
+            float text_x = min.x + Dp(12);
+            SDL_Texture* head = width >= Dp(180) ? CaptainHead(captain, head_size) : nullptr;
+            if (head)
+            {
+                const ImVec2 at{min.x + Dp(10), min.y + (height - head_size) * 0.5f};
+                draw->AddImage(PictureId(head), at, {at.x + head_size, at.y + head_size}, {0, 0}, {1, 1}, Col(kOpaque));
+                text_x = at.x + head_size + Dp(8);
+            }
+            draw->PushClipRect({text_x, min.y}, {max.x - Dp(16), max.y}, true);
+            DrawLabel(draw, fonts.label, {text_x, min.y + Dp(10)}, Col(Mix(color::text, color::accent_hi, active)),
+                      kCaptainNames[captain]);
             const auto& lineup = lineups[std::size_t(captain)];
-            std::string sidekicks;
-            for (const int sidekick : lineup) sidekicks += (sidekicks.empty() ? "" : " - ") + Initials(sidekick);
-            DrawLabel(draw, fonts.caption, {min.x + Dp(12), min.y + Dp(34)}, Col(color::muted), sidekicks.c_str());
+            std::array<SDL_Texture*, mscharged::platform::kSidekickSlots> icons{};
+            for (std::size_t slot = 0; slot < lineup.size(); ++slot)
+                icons[slot] = SidekickIcon(lineup[slot], captain, icon);
+            if (std::all_of(icons.begin(), icons.end(), [](SDL_Texture* t) { return t != nullptr; }))
+                for (std::size_t slot = 0; slot < icons.size(); ++slot)
+                {
+                    const ImVec2 at{text_x - Dp(3) + float(slot) * (icon + Dp(2)), min.y + Dp(34)};
+                    draw->AddImage(PictureId(icons[slot]), at, {at.x + icon, at.y + icon}, kMirrorUv0, kMirrorUv1,
+                                   Col(kOpaque));
+                }
+            else
+            {
+                std::string sidekicks;
+                for (const int sidekick : lineup) sidekicks += (sidekicks.empty() ? "" : " - ") + Initials(sidekick);
+                DrawLabel(draw, fonts.caption, {text_x, min.y + Dp(38)}, Col(color::muted), sidekicks.c_str());
+            }
             draw->PopClipRect();
             if (lineup != standard[std::size_t(captain)])
                 draw->AddCircleFilled({max.x - Dp(12), min.y + Dp(12)}, Dp(3.5f), Col(color::accent));
@@ -8334,43 +8698,68 @@ private:
         DrawChevron(draw, {attack_at.x + attack_w + Dp(12), attack_at.y + FontSize(fonts.caption) * 0.5f}, Dp(11),
                     Col(color::text, 0.4f));
 
-        // The players: a disc with the name's initials, the role above it and the name below.
+        // The players the lineup changes (not the goalie, always Kritter): the
+        // game's icon of each from the game image, or without one a disc with
+        // the name's initials; the role above and the name below.
         const float radius = std::clamp(field_h * 0.09f, Dp(18), Dp(30));
+        const float icon_size = (radius * 1.3f + Dp(3)) * 2.0f; // the largest an icon is drawn
         auto spot = [&](const PitchSpot& at) {
             return ImVec2{field_min.x + field_w * at.x, field_min.y + field_h * at.y};
         };
-        auto player = [&](const PitchSpot& at, const char* name, const std::string& initials, const ImVec4& tint,
-                          float hover) {
+        auto player = [&](const PitchSpot& at, const char* name, const std::string& initials, SDL_Texture* icon,
+                          bool mirror, const ImVec4& tint, float hover) {
             const ImVec2 c = spot(at);
-            draw->AddCircleFilled(c, radius + Dp(4) * hover, Col(color::window, 0.85f));
-            draw->AddCircleFilled(c, radius, Col(Mix(color::card, tint, 0.18f + 0.14f * hover)));
-            draw->AddCircle(c, radius, Col(tint, 0.75f + 0.25f * hover), 0, Dp(2.0f + hover));
-            // Centred on the capitals' middle: the line's height also holds the room below the baseline.
-            const ImVec2 letters = TextSize(fonts.heading, initials.c_str());
-            const ImFontGlyph* capital = fonts.heading->FindGlyph('H');
-            const float middle = capital ? (capital->Y0 + capital->Y1) * 0.5f * ImGui::GetIO().FontGlobalScale
-                                         : letters.y * 0.5f;
-            DrawLabel(draw, fonts.heading, {c.x - letters.x * 0.5f, c.y - middle}, Col(color::text), initials.c_str());
+            float half = radius; // half the player's height
+            if (icon)
+            {
+                // The icon is outlined already: a shadow on the grass under it, and a glow while pointed at.
+                half = radius * 1.3f;
+                draw->AddEllipseFilled({c.x, c.y + half * 0.82f}, {half * 0.62f, half * 0.16f},
+                                       Col(color::window, 0.45f));
+                if (hover > 0.0f)
+                {
+                    draw->AddCircleFilled(c, half * 0.92f, Col(tint, 0.16f * hover), 48);
+                    draw->AddCircle(c, half * 0.92f, Col(tint, 0.7f * hover), 48, Dp(2.0f));
+                }
+                const float size = half + Dp(3) * hover;
+                draw->AddImage(PictureId(icon), {c.x - size, c.y - size}, {c.x + size, c.y + size},
+                               mirror ? kMirrorUv0 : ImVec2{0, 0}, mirror ? kMirrorUv1 : ImVec2{1, 1}, Col(kOpaque));
+            }
+            else
+            {
+                draw->AddCircleFilled(c, radius + Dp(4) * hover, Col(color::window, 0.85f));
+                draw->AddCircleFilled(c, radius, Col(Mix(color::card, tint, 0.18f + 0.14f * hover)));
+                draw->AddCircle(c, radius, Col(tint, 0.75f + 0.25f * hover), 0, Dp(2.0f + hover));
+                // Centred on the capitals' middle: the line's height also holds the room below the baseline.
+                const ImVec2 letters = TextSize(fonts.heading, initials.c_str());
+                const ImFontGlyph* capital = fonts.heading->FindGlyph('H');
+                const float middle = capital ? (capital->Y0 + capital->Y1) * 0.5f * ImGui::GetIO().FontGlobalScale
+                                             : letters.y * 0.5f;
+                DrawLabel(draw, fonts.heading, {c.x - letters.x * 0.5f, c.y - middle}, Col(color::text),
+                          initials.c_str());
+            }
             // The role on a dark tag, readable over the pitch's markings.
             const float role_w = TrackedWidth(fonts.caption, at.role, Dp(1.4f)), role_h = FontSize(fonts.caption);
-            const ImVec2 role{c.x - role_w * 0.5f, c.y - radius - Dp(8) - role_h};
+            const ImVec2 role{c.x - role_w * 0.5f, c.y - half - Dp(8) - role_h};
             draw->AddRectFilled({role.x - Dp(6), role.y - Dp(2)}, {role.x + role_w + Dp(5), role.y + role_h + Dp(2)},
                                 Col(color::window, 0.6f), Dp(4));
             DrawTracked(draw, fonts.caption, role, Col(tint, 0.9f), at.role, Dp(1.4f));
             const ImVec2 label = TextSize(fonts.label, name);
-            DrawLabelShadowed(draw, fonts.label, {c.x - label.x * 0.5f, c.y + radius + Dp(5)}, Col(color::text), name,
+            DrawLabelShadowed(draw, fonts.label, {c.x - label.x * 0.5f, c.y + half + Dp(5)}, Col(color::text), name,
                               Dp(1.5f));
         };
-        player(kGoalieSpot, "Kritter", "Kr", color::muted, 0.0f);
         const std::string captain = kCaptainNames[lineup_captain_];
-        player(kCaptainSpot, captain.c_str(), NameInitials(captain), color::accent_hi, 0.0f);
+        player(kCaptainSpot, captain.c_str(), NameInitials(captain), CaptainHead(lineup_captain_, icon_size), false,
+               color::accent_hi, 0.0f);
         const auto& lineup = lineups[std::size_t(lineup_captain_)];
         for (std::size_t slot = 0; slot < lineup.size(); ++slot)
         {
             const ImVec2 c = spot(kSidekickSpots[slot]);
+            SDL_Texture* icon = SidekickIcon(lineup[slot], lineup_captain_, icon_size);
+            const float reach = icon ? radius * 1.2f : radius;
             ImGui::PushID(int(slot));
-            ImGui::SetCursorScreenPos({c.x - radius, c.y - radius});
-            if (ImGui::InvisibleButton("##sidekick", {radius * 2, radius * 2}))
+            ImGui::SetCursorScreenPos({c.x - reach, c.y - reach});
+            if (ClickArea("##sidekick", {reach * 2, reach * 2}))
             {
                 lineup_slot_ = int(slot);
                 ImGui::OpenPopup("##sidekick_menu");
@@ -8378,7 +8767,8 @@ private:
             const bool hovered = ImGui::IsItemHovered();
             const float hover = Animate(ImGui::GetItemID(), hovered || (lineup_slot_ == int(slot)
                                         && ImGui::IsPopupOpen("##sidekick_menu")), 14.0f);
-            player(kSidekickSpots[slot], kSidekickNames[lineup[slot]], Initials(lineup[slot]), color::info, hover);
+            player(kSidekickSpots[slot], kSidekickNames[lineup[slot]], Initials(lineup[slot]), icon, true, color::info,
+                   hover);
             if (hovered)
                 ImGui::SetTooltip("%s", texts::T("match_setup.sidekicks.choose_another",
                                                  {{"role", Lowercase(kSidekickSpots[slot].role)}})
@@ -8407,13 +8797,22 @@ private:
             {
                 ImGui::PushID(sidekick);
                 const ImVec2 pos = ImGui::GetCursorScreenPos(), size{width, Dp(36)};
-                const bool pressed = ImGui::InvisibleButton("##row", size);
+                const bool pressed = ClickArea("##row", size);
                 const float hover = Animate(ImGui::GetItemID(), ImGui::IsItemHovered(), 14.0f);
                 if (hover > 0.0f)
                     draw->AddRectFilled(pos, {pos.x + size.x, pos.y + size.y}, Col(color::text, 0.06f * hover), Dp(7));
                 const bool chosen = sidekick == current;
                 const ImU32 ink = Col(chosen ? color::accent : Mix(Mix(color::muted, color::text, 0.7f), color::text, hover));
-                DrawLabel(draw, fonts.label, {pos.x + Dp(12), pos.y + (size.y - FontSize(fonts.label)) * 0.5f}, ink,
+                float text_x = pos.x + Dp(12);
+                if (SDL_Texture* icon = SidekickIcon(sidekick, lineup_captain_, Dp(28)))
+                {
+                    const float side = Dp(28);
+                    const ImVec2 at{pos.x + Dp(6), pos.y + (size.y - side) * 0.5f};
+                    draw->AddImage(PictureId(icon), at, {at.x + side, at.y + side}, kMirrorUv0, kMirrorUv1,
+                                   Col(kOpaque));
+                    text_x = at.x + side + Dp(8);
+                }
+                DrawLabel(draw, fonts.label, {text_x, pos.y + (size.y - FontSize(fonts.label)) * 0.5f}, ink,
                           kSidekickNames[sidekick]);
                 if (chosen) DrawIcon(draw, Icon::Check, {pos.x + width - Dp(18), pos.y + size.y * 0.5f}, Dp(14), ink);
                 if (pressed)
@@ -8519,6 +8918,21 @@ private:
     }
 
     static std::string Initials(int sidekick) { return NameInitials(kSidekickNames[sidekick]); }
+
+    // A sidekick's icon in a captain's kit, as the game's Choose Sidekicks
+    // field shows it, to draw `size` across: a texture pack's HD picture or
+    // the game's; null without the game's pictures.
+    SDL_Texture* SidekickIcon(int sidekick, int captain, float size)
+    {
+        if (sidekick >= 0 && sidekick < int(mscharged::platform::kSidekickCount) && captain >= 0
+            && captain < int(mscharged::platform::kCaptainCount) && renderer_ && GamePictureBundles())
+            if (const HdPictures* hd = HdGamePictures())
+                if (SDL_Texture* texture =
+                        HdTexture("icon:" + std::to_string(captain) + ':' + std::to_string(sidekick),
+                                  hd->icons[std::size_t(captain)][std::size_t(sidekick)], size))
+                    return texture;
+        return GamePicture(SidekickIconPath(sidekick, captain), true);
+    }
 
     static std::string Lowercase(std::string text)
     {
@@ -9395,7 +9809,7 @@ private:
         // The folder itself is a button too: it opens the folder dialog.
         ImGui::SetCursorScreenPos(pos);
         ImGui::BeginDisabled(!can_select);
-        const bool picked = ImGui::InvisibleButton("##game_folder", {label_x - Dp(14) - pos.x, height});
+        const bool picked = ClickArea("##game_folder", {label_x - Dp(14) - pos.x, height});
         ImGui::EndDisabled();
         const float hover = Animate(ImGui::GetID("##folder_hover"), ImGui::IsItemHovered() && can_select, 12.0f);
         draw->AddRectFilled(pos, max, Col(Mix(Mix(color::field, color::card, 0.45f), color::field, hover)), Dp(12));
@@ -9826,16 +10240,16 @@ private:
             };
             table(texts::T("settings.controls.pad_tooltip.buttons"), "##pad_buttons", [&] {
                 for (std::size_t n = 0; n < GamepadActionC; ++n)
-                    row(PadBindingLabel(bindings[n], type), PadActionName(n));
+                    row(platform::GamepadBindingLabel(bindings[n], type), texts::PadActionName(n));
             });
             table(texts::T("settings.controls.pad_tooltip.nunchuk_motion"), "##pad_sticks", [&] {
                 row(NunchukStickName(profile), texts::T("settings.controls.pad.nunchuk_stick"));
                 for (std::size_t n = GamepadActionC; n < GamepadActionRecenterPointer; ++n)
-                    row(PadBindingLabel(bindings[n], type), PadActionName(n));
+                    row(platform::GamepadBindingLabel(bindings[n], type), texts::PadActionName(n));
                 row(PointerName(profile), texts::T("settings.controls.pad.pointer"));
                 if (profile.gyro_pointer)
-                    row(PadBindingLabel(bindings[GamepadActionRecenterPointer], type),
-                        PadActionName(GamepadActionRecenterPointer));
+                    row(platform::GamepadBindingLabel(bindings[GamepadActionRecenterPointer], type),
+                        texts::PadActionName(GamepadActionRecenterPointer));
             });
             ImGui::Dummy({0, Dp(6)});
             const std::string inner = std::to_string(profile.inner_deadzone),
@@ -9862,93 +10276,6 @@ private:
         return pad ? SDL_GetGamepadType(pad) : SDL_GAMEPAD_TYPE_STANDARD;
     }
 
-    // A gamepad input as printed on that kind of controller.
-    static std::string PadInputLabel(platform::GamepadInput input, SDL_GamepadType type)
-    {
-        const bool ps = type == SDL_GAMEPAD_TYPE_PS3 || type == SDL_GAMEPAD_TYPE_PS4 || type == SDL_GAMEPAD_TYPE_PS5;
-        const bool nintendo = type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO
-            || type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT
-            || type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT
-            || type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR;
-        const bool gamecube = type == SDL_GAMEPAD_TYPE_GAMECUBE;
-        const auto pick = [&](const char* xbox, const char* playstation, const char* switch_,
-                              const char* cube = nullptr) {
-            return std::string(gamecube && cube ? cube : ps ? playstation : nintendo || gamecube ? switch_ : xbox);
-        };
-        if (input == platform::kGamepadTriggerBase + SDL_GAMEPAD_AXIS_LEFT_TRIGGER) return pick("LT", "L2", "ZL", "L");
-        if (input == platform::kGamepadTriggerBase + SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) return pick("RT", "R2", "ZR", "R");
-        if (platform::IsGamepadStickDirection(input))
-        {
-            const int direction = input - platform::kGamepadStickBase;
-            const std::string stick = direction >= platform::RightStickUp
-                ? pick(texts::T("settings.controls.pad.right_stick"), texts::T("settings.controls.pad.right_stick"),
-                       texts::T("settings.controls.pad.right_stick"), texts::T("settings.controls.pad.c_stick"))
-                : std::string(texts::T("settings.controls.pad.left_stick"));
-            switch (direction % 4)
-            {
-            case 0: return texts::T("settings.controls.pad.stick_up", {{"stick", stick}});
-            case 1: return texts::T("settings.controls.pad.stick_down", {{"stick", stick}});
-            case 2: return texts::T("settings.controls.pad.stick_left", {{"stick", stick}});
-            default: return texts::T("settings.controls.pad.stick_right", {{"stick", stick}});
-            }
-        }
-        if (input < 0 || input >= SDL_GAMEPAD_BUTTON_COUNT) return texts::T("settings.controls.pad.not_set");
-        const auto button = SDL_GamepadButton(input);
-        if (button <= SDL_GAMEPAD_BUTTON_NORTH)
-        {
-            switch (SDL_GetGamepadButtonLabelForType(type, button))
-            {
-            case SDL_GAMEPAD_BUTTON_LABEL_A: return "A";
-            case SDL_GAMEPAD_BUTTON_LABEL_B: return "B";
-            case SDL_GAMEPAD_BUTTON_LABEL_X: return "X";
-            case SDL_GAMEPAD_BUTTON_LABEL_Y: return "Y";
-            case SDL_GAMEPAD_BUTTON_LABEL_CROSS: return texts::T("settings.controls.pad.cross");
-            case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: return texts::T("settings.controls.pad.circle");
-            case SDL_GAMEPAD_BUTTON_LABEL_SQUARE: return texts::T("settings.controls.pad.square");
-            case SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE: return texts::T("settings.controls.pad.triangle");
-            default: break;
-            }
-            static const char* const face[] = {"A", "B", "X", "Y"};
-            return face[button];
-        }
-        switch (button)
-        {
-        case SDL_GAMEPAD_BUTTON_BACK:
-            return pick(texts::T("settings.controls.pad.back"), texts::T("settings.controls.pad.share"),
-                        texts::T("settings.controls.pad.minus"));
-        case SDL_GAMEPAD_BUTTON_GUIDE:
-            return pick(texts::T("settings.controls.pad.guide"), "PS", texts::T("settings.controls.pad.home"));
-        case SDL_GAMEPAD_BUTTON_START:
-            return pick(texts::T("settings.controls.pad.start"), texts::T("settings.controls.pad.options"),
-                        texts::T("settings.controls.pad.plus"), texts::T("settings.controls.pad.start"));
-        case SDL_GAMEPAD_BUTTON_LEFT_STICK:
-            return pick(texts::T("settings.controls.pad.left_stick_click"), "L3",
-                        texts::T("settings.controls.pad.left_stick_click"));
-        case SDL_GAMEPAD_BUTTON_RIGHT_STICK:
-            return pick(texts::T("settings.controls.pad.right_stick_click"), "R3",
-                        texts::T("settings.controls.pad.right_stick_click"));
-        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return pick("LB", "L1", "L");
-        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return pick("RB", "R1", "R", "Z");
-        case SDL_GAMEPAD_BUTTON_DPAD_UP: return texts::T("settings.controls.pad.dpad_up");
-        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return texts::T("settings.controls.pad.dpad_down");
-        case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return texts::T("settings.controls.pad.dpad_left");
-        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return texts::T("settings.controls.pad.dpad_right");
-        case SDL_GAMEPAD_BUTTON_MISC1:
-            return pick(texts::T("settings.controls.pad.share"), texts::T("settings.controls.pad.mic"),
-                        texts::T("settings.controls.pad.capture"));
-        case SDL_GAMEPAD_BUTTON_MISC3:
-            return gamecube ? texts::T("settings.controls.pad.r_click") : texts::T("settings.controls.pad.misc3");
-        case SDL_GAMEPAD_BUTTON_MISC4:
-            return gamecube ? texts::T("settings.controls.pad.l_click") : texts::T("settings.controls.pad.misc4");
-        case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1: return texts::T("settings.controls.pad.paddle", {{"paddle", "R1"}});
-        case SDL_GAMEPAD_BUTTON_LEFT_PADDLE1: return texts::T("settings.controls.pad.paddle", {{"paddle", "L1"}});
-        case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2: return texts::T("settings.controls.pad.paddle", {{"paddle", "R2"}});
-        case SDL_GAMEPAD_BUTTON_LEFT_PADDLE2: return texts::T("settings.controls.pad.paddle", {{"paddle", "L2"}});
-        case SDL_GAMEPAD_BUTTON_TOUCHPAD: return texts::T("settings.controls.pad.touchpad");
-        default: return texts::T("settings.controls.pad.button", {{"number", std::to_string(int(button))}});
-        }
-    }
-
     // The stick of the Nunchuk stick and what moves the pointer.
     static const char* NunchukStickName(const Settings::PadProfile& profile)
     {
@@ -9960,29 +10287,6 @@ private:
         return profile.gyro_pointer                    ? texts::T("settings.controls.pad.gyro")
             : profile.sticks == GamepadSticks::Split ? texts::T("settings.controls.pad.right_stick")
                                                      : texts::T("settings.controls.pad.left_stick");
-    }
-
-    // A gamepad action's name and note (kGamepadActions) in the player's
-    // language: the Wii input's (common.json's pad_actions), and the gyro
-    // pointer's recentring.
-    static const char* PadActionName(std::size_t action)
-    {
-        if (action == GamepadActionRecenterPointer) return texts::T("settings.controls.pad.recenter_pointer.name");
-        return texts::TableText("pad_actions", kGamepadActions[action].key, "name");
-    }
-    static const char* PadActionAbout(std::size_t action)
-    {
-        if (!kGamepadActions[action].note) return nullptr;
-        if (action == GamepadActionRecenterPointer) return texts::T("settings.controls.pad.recenter_pointer.about");
-        return texts::TableText("pad_actions", kGamepadActions[action].key, "about");
-    }
-
-    static std::string PadBindingLabel(const platform::GamepadBinding& binding, SDL_GamepadType type)
-    {
-        std::string text = PadInputLabel(binding[0], type);
-        for (std::size_t n = 1; n < platform::GamepadBindingSize(binding); ++n)
-            text += " / " + PadInputLabel(binding[n], type);
-        return text;
     }
 
     void WindowSizeControl()
@@ -10257,16 +10561,17 @@ private:
     }
 
     // Each connected Wii Remote shows on its lights which player it is if the
-    // game starts now, lights off when it does not play, as the game does; it
-    // rumbles briefly when it becomes a player (with rumble on).
+    // game starts now, lights off when it is not in the lineup (in the game it
+    // then takes the next free player); it rumbles briefly when it becomes a
+    // player (with rumble on).
     void UpdateRemoteLights()
     {
         const auto lineup = StartLineup();
         std::map<std::string, int> shown;
         for (const auto& remote : wii_status_.remotes)
         {
-            const auto it = std::find(lineup.playing.begin(), lineup.playing.end(), remote.id);
-            const int player = it == lineup.playing.end() ? -1 : int(it - lineup.playing.begin());
+            const auto it = std::find(draft_.players.begin(), draft_.players.end(), remote.id);
+            const int player = it == draft_.players.end() ? -1 : lineup.player[std::size_t(it - draft_.players.begin())];
             const auto before = remote_players_.find(remote.id);
             if (before == remote_players_.end() || before->second != player)
             {
@@ -10388,8 +10693,8 @@ private:
 
     // controls.player1-4: keyboard & mouse, a Wii Remote (in a DolphinBar
     // slot or paired over Bluetooth), a gamepad or off. Players fill in order
-    // and each device plays once. Controllers missing when the game starts
-    // drop out; with nobody left keyboard & mouse is player 1, alone.
+    // and each device plays once. Controllers that are not connected join
+    // when they connect (platform/start_players.h).
     void PlayersCard()
     {
         const auto& status = wii_status_;
@@ -10653,47 +10958,33 @@ private:
         if (!input_capture_.Waits(InputCapture::Kind::Key)) return;
         const int action = input_capture_.action, slot = input_capture_.slot;
         input_capture_.Cancel();
-        const std::string name = platform::KeyInputName(code);
-        if (name.empty()) return;
-        if (const auto hotkey = DraftHotkeys().Find(code); hotkey != HotkeyCount)
+        const std::string name = platform::KeyInputLabel(code);
+        const auto assignment = platform::AssignKey(DraftBindings(), DraftHotkeys(), std::size_t(action), slot, code);
+        switch (assignment.result)
         {
+        case platform::KeyAssignment::IsHotkey:
             Notice(texts::T("settings.controls.keyboard.is_hotkey",
-                            {{"key", name}, {"hotkey", texts::HotkeyActionName(kHotkeys[hotkey])}}),
+                            {{"key", name}, {"hotkey", texts::HotkeyActionName(kHotkeys[assignment.hotkey])}}),
                    NoticeKind::Warning);
             return;
+        case platform::KeyAssignment::OnlyKey:
+            Notice(texts::T("settings.controls.keyboard.only_key",
+                            {{"key", name}, {"action", texts::KeyActionName(kKeyActions[assignment.other])}}),
+                   NoticeKind::Warning);
+            return;
+        case platform::KeyAssignment::Set:
+        case platform::KeyAssignment::Moved: break;
+        default: return;
         }
-        auto bindings = DraftBindings();
-        auto& mine = bindings[action];
-        if (mine[0] == code || mine[1] == code) return;
-        int moved = -1;
-        for (std::size_t other = 0; other < KeyActionCount; ++other)
-        {
-            if (int(other) == action) continue;
-            auto& binding = bindings[other];
-            for (int k = 0; k < 2; ++k)
-            {
-                if (binding[k] != code) continue;
-                if (binding[1 - k] == platform::kKeyNone)
-                {
-                    Notice(texts::T("settings.controls.keyboard.only_key",
-                                    {{"key", name}, {"action", texts::KeyActionName(kKeyActions[other])}}),
-                           NoticeKind::Warning);
-                    return;
-                }
-                binding = {binding[1 - k], platform::kKeyNone};
-                moved = int(other);
-            }
-        }
-        mine[slot] = code;
-        if (mine[0] == platform::kKeyNone) mine = {mine[1], platform::kKeyNone};
-        draft_.keys[action] = platform::FormatKeyBinding(mine);
-        if (moved >= 0) draft_.keys[moved] = platform::FormatKeyBinding(bindings[moved]);
+        const bool moved = assignment.result == platform::KeyAssignment::Moved;
+        draft_.keys[std::size_t(action)] = platform::FormatKeyBinding(assignment.bindings[std::size_t(action)]);
+        if (moved) draft_.keys[assignment.other] = platform::FormatKeyBinding(assignment.bindings[assignment.other]);
         dirty_ = true;
-        Notice(moved >= 0 ? texts::T("settings.controls.keyboard.now_presses_moved",
-                                     {{"key", name}, {"action", texts::KeyActionName(kKeyActions[action])},
-                                      {"from", texts::KeyActionName(kKeyActions[moved])}})
-                          : texts::T("settings.controls.keyboard.now_presses",
-                                     {{"key", name}, {"action", texts::KeyActionName(kKeyActions[action])}}),
+        Notice(moved ? texts::T("settings.controls.keyboard.now_presses_moved",
+                                {{"key", name}, {"action", texts::KeyActionName(kKeyActions[std::size_t(action)])},
+                                 {"from", texts::KeyActionName(kKeyActions[assignment.other])}})
+                     : texts::T("settings.controls.keyboard.now_presses",
+                                {{"key", name}, {"action", texts::KeyActionName(kKeyActions[std::size_t(action)])}}),
                NoticeKind::Info);
     }
 
@@ -10864,7 +11155,7 @@ private:
                         if (slot == 1 && code == platform::kKeyNone && bindings[n][0] == platform::kKeyNone) break;
                         const bool waiting = input_capture_.WaitsFor(InputCapture::Kind::Key, int(n), slot);
                         const std::string label = waiting ? texts::T("settings.controls.keyboard.press_key")
-                            : code != platform::kKeyNone ? platform::KeyInputName(code) : "+";
+                            : code != platform::kKeyNone ? platform::KeyInputLabel(code) : "+";
                         if (slot) ImGui::SameLine(0, Dp(6));
                         ImGui::PushID(slot);
                         if (KeyCapButton("##key", label.c_str(), waiting))
@@ -11116,7 +11407,7 @@ private:
         std::string actions;
         for (std::size_t other = 0; other < GamepadActionCount; ++other)
             if (other != action && platform::GamepadBindingHas(bindings[other], input))
-                actions += (actions.empty() ? "" : ", ") + std::string(PadActionName(other));
+                actions += (actions.empty() ? "" : ", ") + std::string(texts::PadActionName(other));
         return actions;
     }
 
@@ -11134,7 +11425,7 @@ private:
             || platform::GamepadInputName(input).empty())
             return;
         auto& profile = draft_.pad_profiles[std::size_t(edit_profile_)];
-        const std::string name = PadInputLabel(input, PageType());
+        const std::string name = platform::GamepadInputLabel(input, PageType());
         auto bindings = platform::ParseGamepadBindings(profile.inputs);
         auto& mine = bindings[std::size_t(action)];
         if (platform::GamepadBindingHas(mine, input)) return;
@@ -11145,9 +11436,9 @@ private:
         const auto shared = SharedPadActions(bindings, std::size_t(action), input);
         Notice(shared.empty()
                    ? texts::T("settings.controls.gamepad.now_presses",
-                              {{"button", name}, {"action", PadActionName(std::size_t(action))}})
+                              {{"button", name}, {"action", texts::PadActionName(std::size_t(action))}})
                    : texts::T("settings.controls.gamepad.now_presses_shared",
-                              {{"button", name}, {"action", PadActionName(std::size_t(action))}, {"others", shared}}),
+                              {{"button", name}, {"action", texts::PadActionName(std::size_t(action))}, {"others", shared}}),
                shared.empty() ? NoticeKind::Info : NoticeKind::Warning);
     }
 
@@ -11365,8 +11656,8 @@ private:
                     ImGui::PushID(int(n));
                     ImGui::TableNextRow(ImGuiTableRowFlags_None, Dp(40));
                     ImGui::TableSetColumnIndex(0);
-                    TextColored(CurrentFonts().label, color::text, PadActionName(n));
-                    if (const char* note = PadActionAbout(n))
+                    TextColored(CurrentFonts().label, color::text, texts::PadActionName(n));
+                    if (const char* note = texts::PadActionAbout(n))
                     {
                         ImGui::SetCursorPosY(ImGui::GetCursorPosY() - Dp(6));
                         TextColored(CurrentFonts().caption, color::muted, note);
@@ -11380,7 +11671,7 @@ private:
                         const auto input = bindings[n][std::size_t(slot)];
                         const bool waiting = input_capture_.WaitsFor(InputCapture::Kind::Pad, int(n), slot);
                         const std::string label = waiting ? texts::T("settings.controls.gamepad.press_button")
-                            : input != platform::kGamepadNone ? PadInputLabel(input, type)
+                            : input != platform::kGamepadNone ? platform::GamepadInputLabel(input, type)
                             : slot == 0 ? texts::T("settings.controls.pad.not_set") : "+";
                         if (slot) ImGui::SameLine(0, Dp(6));
                         ImGui::PushID(slot);
@@ -11422,7 +11713,7 @@ private:
                         if (!others.empty())
                             shared += (shared.empty() ? "" : "; ")
                                 + texts::T("settings.controls.gamepad.also_presses",
-                                           {{"button", PadInputLabel(bindings[n][k], type)}, {"others", others}});
+                                           {{"button", platform::GamepadInputLabel(bindings[n][k], type)}, {"others", others}});
                     }
                     if (!shared.empty())
                     {
@@ -11707,7 +11998,7 @@ private:
         draw->AddCircleFilled(dot, Dp(6), Col(color::accent_hi));
         const std::string centre = recenter_binding[0] != platform::kGamepadNone
             ? texts::T("settings.controls.gamepad.gyro_preview.button_centres",
-                       {{"button", PadInputLabel(recenter_binding[0], SDL_GetGamepadType(pad))}})
+                       {{"button", platform::GamepadInputLabel(recenter_binding[0], SDL_GetGamepadType(pad))}})
             : std::string(texts::T("settings.controls.gamepad.gyro_preview.click_centres"));
         TextWrappedColored(fonts.caption, color::muted,
                            (texts::T("settings.controls.gamepad.gyro_preview.turn", {{"name", name}}) + " " + centre)
@@ -11765,6 +12056,11 @@ private:
                                    .c_str());
             return;
         }
+        // While the focus is on this card (its sliders), the sticks are tried
+        // here and do not move it (FeedGamepads).
+        if (ImGuiWindow* focus = GImGui->NavWindow;
+            focus && ImGui::IsWindowChildOf(focus, ImGui::GetCurrentWindow(), false, false))
+            sticks_tested_ = true;
         ImGui::Dummy(Dp(0, 8));
         const auto& fonts = CurrentFonts();
         auto* draw = ImGui::GetWindowDrawList();
@@ -11855,7 +12151,7 @@ private:
             const float mark = bottom - (bottom - top) * profile.trigger_press / 100.0f;
             draw->AddRectFilled({left - Dp(4), mark - Dp(1)}, {left + bar_w + Dp(4), mark + Dp(1)}, Col(color::accent_hi));
             draw->AddRect({left, top}, {left + bar_w, bottom}, Col(color::border), Dp(6), 0, Dp(1.5f));
-            const auto name = PadInputLabel(platform::kGamepadTriggerBase + which, SDL_GetGamepadType(pad));
+            const auto name = platform::GamepadInputLabel(platform::kGamepadTriggerBase + which, SDL_GetGamepadType(pad));
             centred(left + bar_w * 0.5f, origin.y + radius * 2 + Dp(6), fonts.caption, color::muted, name);
             centred(left + bar_w * 0.5f, origin.y + radius * 2 + Dp(22), fonts.caption,
                     pressed ? color::accent : color::dim,
@@ -12003,7 +12299,7 @@ private:
             ImGui::Dummy({0, Dp(6)});
             ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4{0, 0, 0, 0});
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
-            ImGui::BeginChild("##replay_list", {width, height});
+            ImGui::BeginChild("##replay_list", {width, height}, ImGuiChildFlags_NavFlattened);
             auto* list = ImGui::GetWindowDrawList();
             const float row = ImGui::GetContentRegionAvail().x - (ImGui::GetScrollMaxY() > 0 ? Dp(8) : 0.0f);
             // Only the lines in view are laid out (all of them are listed).
@@ -12042,7 +12338,7 @@ private:
                 const float stats_size = Dp(34), stats_room = stats_size + Dp(10);
                 const float watch_width = row - stats_room;
                 ImGui::BeginDisabled(!can);
-                const bool pressed = ImGui::InvisibleButton("##replay", {watch_width, line});
+                const bool pressed = ClickArea("##replay", {watch_width, line});
                 ImGui::EndDisabled();
                 const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
                 const float hover = Animate(ImGui::GetItemID(), hovered && can, 14.0f);
@@ -12091,7 +12387,7 @@ private:
                 ImGui::SetCursorScreenPos({pos.x + row - stats_size - Dp(4), middle - stats_size * 0.5f});
                 const bool has_stats = readable && info.stats;
                 ImGui::BeginDisabled(!has_stats);
-                const bool stats_pressed = ImGui::InvisibleButton("##stats", {stats_size, stats_size});
+                const bool stats_pressed = ClickArea("##stats", {stats_size, stats_size});
                 ImGui::EndDisabled();
                 const bool stats_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
                 const float stats_hover = Animate(ImGui::GetItemID(), stats_hovered && has_stats, 14.0f);
@@ -12138,15 +12434,413 @@ private:
         EndCard();
     }
 
+    // ---------------------------------------------------------- live games
+    // The RANKED matches and tournament sets anyone may watch now, from the
+    // WFC server (launcher/live_games.h), asked while the page shows. A line
+    // asks "Tune in?", then plays the game's Watch link like the WFC
+    // dashboard's Watch: the game opens as a spectator. Development captures
+    // stay offline: RECHARGED_CAPTURE_LIVE=<file> shows the list in the file
+    // (an answer of the server), RECHARGED_CAPTURE_LIVE_PROMPT=1 with the
+    // prompt about its first game.
+    void UpdateLiveGames()
+    {
+        const bool shown = page_ == PageLive;
+        if (capture_)
+        {
+            const char* file = std::getenv("RECHARGED_CAPTURE_LIVE");
+            if (shown && !live_captured_ && file && *file)
+            {
+                live_captured_ = true;
+                std::ifstream in(PathFromUtf8(file), std::ios::binary);
+                const std::string body((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                live_state_.asked = true;
+                live_state_.list = ParseLiveList(body);
+                const char* prompt = std::getenv("RECHARGED_CAPTURE_LIVE_PROMPT");
+                if (prompt && *prompt && live_state_.list && !live_state_.list->games.empty())
+                {
+                    tune_in_ = live_state_.list->games.front();
+                    tune_in_prompt_ = true;
+                }
+            }
+            return;
+        }
+        const std::string server = config_ok_ ? file_.settings.online_server : std::string();
+        if (live_games_ && live_server_ != server)
+        {
+            live_games_.reset();
+            live_state_ = {};
+        }
+        if (!live_games_ && shown && !server.empty())
+        {
+            live_server_ = server;
+            live_games_ = std::make_unique<LiveGames>(server, [](const std::string& line) {
+                platform::SessionLogLine(line);
+            });
+        }
+        if (!live_games_) return;
+        live_games_->SetShown(shown && !(SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED));
+        live_state_ = live_games_->Snapshot();
+    }
+
+    void LivePage()
+    {
+        PageHeader(texts::T("settings.live.title"), texts::T("settings.live.about"));
+        LiveCard();
+    }
+
+    // A tournament set's round as the game's tournament pages name it
+    // (runtime::RoundName).
+    static std::string LiveRoundName(const LiveGame& game)
+    {
+        using texts::T;
+        const bool single = game.format != "double";
+        const std::string number = std::to_string(game.round);
+        const bool last = game.round == game.last_round;
+        if (game.side == "ash")
+            return last ? std::string(T("menus.tournament.server.ash_final"))
+                        : T("menus.tournament.server.ash_round", {{"round", number}});
+        if (game.side == "grand_final") return T("menus.tournament.server.grand_final");
+        if (game.side == "grand_final_reset") return T("menus.tournament.server.grand_final_reset");
+        if (game.side == "losers")
+            return last ? std::string(T("menus.tournament.server.losers_final"))
+                        : T("menus.tournament.server.losers_round", {{"round", number}});
+        if (last) return single ? T("menus.tournament.server.final") : T("menus.tournament.server.winners_final");
+        return single ? T("menus.tournament.server.round", {{"round", number}})
+                      : T("menus.tournament.server.winners_round", {{"round", number}});
+    }
+
+    // What a game is: RANKED or its tournament and round, and the series.
+    static std::string LiveKind(const LiveGame& game)
+    {
+        const std::string best_of = texts::T("settings.live.best_of", {{"count", std::to_string(game.best_of)}});
+        if (!game.tournament) return std::string(texts::T("settings.live.ranked")) + "  \xC2\xB7  " + best_of;
+        std::string kind = game.tournament_name.empty() ? std::string(texts::T("settings.live.tournament"))
+                                                        : game.tournament_name;
+        if (game.round > 0) kind += "  \xC2\xB7  " + LiveRoundName(game);
+        return kind + "  \xC2\xB7  " + best_of;
+    }
+
+    // How many watch a game, and its seats.
+    static std::string LiveWatching(const LiveGame& game)
+    {
+        if (game.full) return texts::T("settings.live.full");
+        if (game.seats)
+            return texts::T("settings.live.watching_seats",
+                            {{"count", std::to_string(game.watching)}, {"seats", std::to_string(*game.seats)}});
+        return texts::Count("settings.live.watching", int(game.watching));
+    }
+
+    // A side's captain and sidekicks, the captain nearest the score: from
+    // `edge` leftwards for the home side, rightwards for the away side.
+    // Without the game image's pictures, the captain's name.
+    void DrawLiveTeam(ImDrawList* draw, float edge, float middle, const LiveSide& side, bool home)
+    {
+        const int team = platform::CaptainIndex(side.captain);
+        if (team < 0) return;
+        const float captain = Dp(26), sidekick = Dp(20), gap = Dp(3);
+        const float step = home ? -1.0f : 1.0f;
+        float x = edge + step * captain * 0.5f;
+        if (!DrawCaptainFace(draw, {x, middle}, captain, team))
+        {
+            const char* name = team < int(std::size(kCaptainNames)) && kCaptainNames[team] ? kCaptainNames[team] : "";
+            const ImVec2 size = TextSize(CurrentFonts().caption, name);
+            DrawLabel(draw, CurrentFonts().caption, {home ? edge - size.x : edge, middle - size.y * 0.5f},
+                      Col(color::muted), name);
+            return;
+        }
+        x += step * (captain * 0.5f + gap + sidekick * 0.5f);
+        for (const auto& key : side.sidekicks)
+        {
+            const int index = platform::SidekickIndex(key);
+            if (index < 0) continue;
+            if (SDL_Texture* texture = GamePicture(SidekickPicturePath(index, team), true))
+            {
+                // The head: the upper middle of the 1:2 picture.
+                const float r = sidekick * 0.5f;
+                draw->AddCircleFilled({x, middle}, r + Dp(1), Col(color::field), 24);
+                draw->AddImageRounded(PictureId(texture), {x - r, middle - r}, {x + r, middle + r}, {0.0f, 0.10f},
+                                      {1.0f, 0.60f}, IM_COL32_WHITE, r);
+            }
+            x += step * (sidekick + gap);
+        }
+    }
+
+    // A side's name and flag, the flag nearest the score.
+    void DrawLiveName(ImDrawList* draw, float edge, float middle, float room, const LiveSide& side, bool home)
+    {
+        const auto& fonts = CurrentFonts();
+        const float flag_h = Dp(13);
+        const float flag_w = side.country.empty() ? 0.0f
+                                                  : flag_h * float(overlay::kFlagWidth) / float(overlay::kFlagHeight);
+        const float flag_gap = flag_w > 0.0f ? Dp(8) : 0.0f;
+        const std::string name = Elide(fonts.label, side.name.empty() ? std::string("?") : side.name,
+                                       std::max(Dp(30), room - flag_w - flag_gap));
+        const ImVec2 size = TextSize(fonts.label, name.c_str());
+        if (home)
+        {
+            if (flag_w > 0.0f) DrawFlag(draw, {edge - flag_w, middle}, flag_h, side.country);
+            DrawLabel(draw, fonts.label, {edge - flag_w - flag_gap - size.x, middle - size.y * 0.5f}, Col(color::text),
+                      name.c_str());
+        }
+        else
+        {
+            if (flag_w > 0.0f) DrawFlag(draw, {edge, middle}, flag_h, side.country);
+            DrawLabel(draw, fonts.label, {edge + flag_w + flag_gap, middle - size.y * 0.5f}, Col(color::text),
+                      name.c_str());
+        }
+    }
+
+    void LiveCard()
+    {
+        const auto& fonts = CurrentFonts();
+        const auto& state = live_state_;
+        const LiveList* games = state.list ? &*state.list : nullptr;
+        BeginCard("##live", nullptr);
+        auto* draw = ImGui::GetWindowDrawList();
+        const float width = ImGui::GetContentRegionAvail().x;
+        // Where the list stands, while it shows no game.
+        std::string say;
+        ImVec4 tone = color::muted;
+        if (!capture_ && file_.settings.online_server.empty()) say = texts::T("settings.live.no_server");
+        else if (state.unsupported) say = texts::T("settings.live.unsupported");
+        else if (!games && state.failing)
+        {
+            say = texts::T("settings.live.failed");
+            tone = color::warning;
+        }
+        else if (!games) say = texts::T("settings.live.loading");
+        else if (games->games.empty()) say = texts::T("settings.live.none");
+        if (!say.empty())
+        {
+            ImGui::Dummy({0, Dp(8)});
+            TextWrappedColored(fonts.body, tone, say.c_str());
+            ImGui::Dummy({0, Dp(8)});
+        }
+        else
+        {
+            // Each game on a line that asks "Tune in?": what it is and how
+            // many watch above, the sides around the score below. The list
+            // scrolls past six lines.
+            const auto& list = games->games;
+            const float line = Dp(88);
+            const float height = line * float(std::min<std::size_t>(list.size(), 6));
+            ImGui::Dummy({0, Dp(4)});
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4{0, 0, 0, 0});
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
+            ImGui::BeginChild("##live_list", {width, height}, ImGuiChildFlags_NavFlattened);
+            auto* rows = ImGui::GetWindowDrawList();
+            const float row = ImGui::GetContentRegionAvail().x - (ImGui::GetScrollMaxY() > 0 ? Dp(8) : 0.0f);
+            ImGuiListClipper clipper;
+            clipper.Begin(int(list.size()), line);
+            while (clipper.Step())
+            for (int visible = clipper.DisplayStart; visible < clipper.DisplayEnd; ++visible)
+            {
+                const std::size_t n = std::size_t(visible);
+                const LiveGame& game = list[n];
+                const bool can = config_ok_ && !pending_replay_ && !game.full;
+                const ImVec2 pos = ImGui::GetCursorScreenPos();
+                ImGui::PushID(int(n));
+                ImGui::BeginDisabled(!can);
+                const bool pressed = ClickArea("##live_game", {row, line});
+                ImGui::EndDisabled();
+                const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+                const float hover = Animate(ImGui::GetItemID(), hovered && can, 14.0f);
+                if (n > 0)
+                    // (A filled hairline: SDL's software renderer breaks up long thin lines.)
+                    rows->AddRectFilled({pos.x + Dp(10), pos.y}, {pos.x + row - Dp(10), pos.y + 1.0f},
+                                        Col(color::border, 0.7f));
+                if (hover > 0.0f)
+                    rows->AddRectFilled({pos.x, pos.y + Dp(2)}, {pos.x + row, pos.y + line - Dp(2)},
+                                        Col(color::card_hover, hover), Dp(8));
+                // A play badge with the red dot of a game on air.
+                const float middle = pos.y + line * 0.5f;
+                const ImVec2 badge{std::floor(pos.x + Dp(22)), std::floor(middle)};
+                rows->AddCircleFilled(badge, Dp(13), Col(Mix(color::field, color::accent, hover)), 32);
+                DrawIcon(rows, Icon::Play, {badge.x + Dp(1.5f), badge.y}, Dp(11),
+                         Col(can ? Mix(color::accent, color::accent_ink, hover) : color::dim));
+                rows->AddCircleFilled({badge.x + Dp(10), badge.y - Dp(10)}, Dp(4.5f), Col(color::card), 16);
+                rows->AddCircleFilled({badge.x + Dp(10), badge.y - Dp(10)}, Dp(3.2f),
+                                      Col(game.full ? color::dim : color::danger), 16);
+                const float left = pos.x + Dp(48), right = pos.x + row - Dp(14);
+                // Above: what it is, and how many watch.
+                const float top = pos.y + Dp(17);
+                const std::string watching = LiveWatching(game);
+                const ImVec2 watching_size = TextSize(fonts.caption, watching.c_str());
+                const float eye = Dp(15);
+                DrawLabel(rows, fonts.caption, {right - watching_size.x, top - watching_size.y * 0.5f},
+                          Col(game.full ? color::warning : color::muted), watching.c_str());
+                DrawIcon(rows, Icon::Eye, {right - watching_size.x - Dp(6) - eye * 0.5f, top}, eye,
+                         Col(game.full ? color::warning : color::muted));
+                const std::string kind = Elide(fonts.caption, LiveKind(game),
+                                               std::max(Dp(40), right - watching_size.x - eye - Dp(28) - left));
+                DrawLabel(rows, fonts.caption, {left, top - TextSize(fonts.caption, kind.c_str()).y * 0.5f},
+                          Col(game.tournament ? color::logo : color::accent), kind.c_str());
+                // Below: home, the score, away.
+                const float score_width = Dp(132);
+                const float side_width = std::max(Dp(60), (right - left - score_width) * 0.5f);
+                const float home_edge = left + side_width - Dp(6), away_edge = left + side_width + score_width + Dp(6);
+                const float names = pos.y + Dp(45), faces = pos.y + Dp(70);
+                DrawLiveName(rows, home_edge, names, side_width - Dp(6), game.home, true);
+                DrawLiveName(rows, away_edge, names, side_width - Dp(6), game.away, false);
+                DrawLiveTeam(rows, home_edge, faces, game.home, true);
+                DrawLiveTeam(rows, away_edge, faces, game.away, false);
+                // The score: the game being played and the series, or the
+                // series between two games.
+                const float center = left + side_width + score_width * 0.5f;
+                const std::string score = game.playing
+                    ? std::to_string(game.goals_home) + "  \xE2\x80\x93  " + std::to_string(game.goals_away)
+                    : std::to_string(game.won_home) + "  \xE2\x80\x93  " + std::to_string(game.won_away);
+                const ImVec2 score_size = TextSize(fonts.heading, score.c_str());
+                DrawLabel(rows, fonts.heading, {center - score_size.x * 0.5f, names - score_size.y * 0.5f},
+                          Col(color::text), score.c_str());
+                const std::string under = !game.playing ? std::string(texts::T("settings.live.between_games"))
+                    : game.best_of > 1
+                        ? texts::T("settings.live.game_series",
+                                   {{"number", std::to_string(game.game)},
+                                    {"home", std::to_string(game.won_home)},
+                                    {"away", std::to_string(game.won_away)}})
+                        : std::string(texts::T("settings.live.one_game"));
+                const ImVec2 under_size = TextSize(fonts.caption, under.c_str());
+                DrawLabel(rows, fonts.caption, {center - under_size.x * 0.5f, faces - under_size.y * 0.5f},
+                          Col(color::muted), under.c_str());
+                ImGui::SetCursorScreenPos({pos.x, pos.y + line});
+                if (hovered)
+                    ImGui::SetTooltip("%s", game.full ? texts::T("settings.live.full_tooltip")
+                                                      : texts::T("settings.live.tune_in"));
+                if (pressed && can)
+                {
+                    tune_in_ = game;
+                    tune_in_prompt_ = true;
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor();
+        }
+        // Under it: everyone watching and the server's seats, and Refresh.
+        ImGui::Dummy({0, Dp(6)});
+        const char* refresh = texts::T("settings.live.refresh");
+        const float refresh_width = GhostWidth(refresh, Icon::Refresh);
+        const ImVec2 footer = ImGui::GetCursorScreenPos();
+        const float button = Dp(34);
+        std::string about;
+        ImVec4 about_tone = color::muted;
+        if (games)
+        {
+            about = texts::Count("settings.live.watching_all", int(games->taken));
+            if (games->total)
+            {
+                about += "  \xC2\xB7  " + texts::Count("settings.live.seats_all", int(*games->total));
+                if (games->taken >= *games->total)
+                {
+                    about = texts::T("settings.live.server_full");
+                    about_tone = color::warning;
+                }
+            }
+            if (state.failing)
+            {
+                about = std::string(texts::T("settings.live.stale")) + "  \xC2\xB7  " + about;
+                about_tone = color::warning;
+            }
+        }
+        const std::string about_shown = Elide(fonts.caption, about, width - refresh_width - Dp(16));
+        const ImVec2 about_size = TextSize(fonts.caption, about_shown.c_str());
+        DrawLabel(draw, fonts.caption, {footer.x, footer.y + (button - about_size.y) * 0.5f}, Col(about_tone),
+                  about_shown.c_str());
+        ImGui::SetCursorScreenPos({footer.x + width - refresh_width, footer.y});
+        if (GhostButton("live_refresh", refresh, {refresh_width, button}, live_games_ && !state.unsupported,
+                        Icon::Refresh))
+            live_games_->Refresh();
+        EndCard();
+    }
+
+    // "Tune in?" for a line of the Live page: Watch opens the game as its
+    // spectator.
+    void DrawTuneInPrompt()
+    {
+        if (tune_in_prompt_)
+        {
+            ImGui::OpenPopup("Tune in?");
+            tune_in_prompt_ = false;
+        }
+        const auto& fonts = CurrentFonts();
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, {0.5f, 0.5f});
+        ImGui::SetNextWindowSizeConstraints({Dp(460), 0}, {Dp(560), FLT_MAX});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Dp(28, 24));
+        if (ImGui::BeginPopupModal("Tune in?", nullptr, ImGuiWindowFlags_AlwaysAutoResize
+            | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove))
+        {
+            if (!tune_in_)
+            {
+                ImGui::CloseCurrentPopup();
+                ImGui::EndPopup();
+                ImGui::PopStyleVar();
+                return;
+            }
+            const LiveGame& game = *tune_in_;
+            TextColored(fonts.heading, color::text, texts::T("settings.live.prompt.title"));
+            ImGui::Dummy({0, Dp(2)});
+            const std::string matchup = texts::T("settings.live.prompt.matchup",
+                                                 {{"home", game.home.name}, {"away", game.away.name}});
+            TextWrappedColored(fonts.label, color::text, matchup.c_str());
+            TextWrappedColored(fonts.caption, game.tournament ? color::logo : color::accent, LiveKind(game).c_str());
+            ImGui::Dummy({0, Dp(6)});
+            TextWrappedColored(fonts.body, color::muted, texts::T("settings.live.prompt.about"));
+            ImGui::Dummy({0, Dp(10)});
+            const bool can = config_ok_ && !pending_replay_;
+            if (PrimaryButton("tune_in_watch", texts::T("settings.live.prompt.watch"), Dp(140, 42), can, Icon::Play))
+            {
+                ImGui::CloseCurrentPopup();
+                TuneIn(game);
+            }
+            ImGui::SameLine(0, Dp(10));
+            if (SecondaryButton("tune_in_cancel", texts::T("match_setup.buttons.cancel"), Dp(100, 42))
+                || CancelPressed())
+                ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        ImGui::PopStyleVar();
+    }
+
+    // Watches `game`: its link's ticket plays like the dashboard's Watch.
+    void TuneIn(const LiveGame& game)
+    {
+        platform::SessionLogLine(std::string("Live: tune in to ") + (game.tournament ? "tournament set " : "match ")
+                                 + std::to_string(game.id));
+        std::string error;
+        const auto ticket = WriteWatchLinkTicket(game.watch, fs::temp_directory_path(), error);
+        if (ticket.empty())
+            Notice(texts::T("launcher.replay.unreadable", {{"error", error}}), NoticeKind::Error);
+        else
+            AskReplay(ticket);
+    }
+
     // ------------------------------------------------- the game's pictures
-    // The captains' HUD icons and the sidekicks' pictures in their teams'
-    // kits (launcher/game_pictures.h), from the game image in use: its two
-    // bundles read once on a worker, each picture made into a texture the
-    // first time it is drawn. Recharged ships none of them.
+    // The captains' HUD icons and heads and the sidekicks' pictures and icons
+    // in their teams' kits (launcher/game_pictures.h), from the game image in
+    // use: its bundles read once on a worker (of the big main bundle only the
+    // heads kept), each picture made into a texture the first time it is
+    // drawn. Recharged ships none of them; the heads and the sidekicks' icons
+    // come in HD from the texture packs the game uses, where those have them
+    // (HdPictures).
+    struct PackTexture // a texture of the game a texture pack may replace
+    {
+        PackKey key;
+        bool mirrored = false; // a copy of the picture facing the other way
+    };
     struct PictureBundles
     {
         fs::path disc;
+        std::string game_id; // R4QE01, ...: which release's folders of a pack count
         std::vector<std::uint8_t> icons, sidekicks;
+        std::array<std::vector<std::uint8_t>, mscharged::platform::kCaptainCount> heads; // the textures
+        // The textures of each head (its own first, then the game's other
+        // copies) and of each sidekick's icon in each captain's kit.
+        std::array<std::vector<PackTexture>, mscharged::platform::kCaptainCount> head_textures;
+        std::array<std::array<std::optional<PackKey>, mscharged::platform::kSidekickCount>,
+                   mscharged::platform::kCaptainCount>
+            icon_textures;
         std::string error;
     };
     BackgroundJob<std::shared_ptr<const PictureBundles>> picture_job_;
@@ -12168,7 +12862,7 @@ private:
         {
             pictures_ = std::move(*taken);
             if (pictures_ && !pictures_->error.empty())
-                platform::SessionLogLine("Match stats: the game image's pictures can't be read: " + pictures_->error);
+                platform::SessionLogLine("Game pictures: the game image's pictures can't be read: " + pictures_->error);
         }
         const fs::path disc = config_ok_ ? EffectiveLaunch().disc_path : fs::path();
         if (disc.empty()) return nullptr;
@@ -12182,8 +12876,46 @@ private:
                 bundles->disc = disc;
                 try
                 {
+                    bundles->game_id = InspectDisc(disc).game_id;
                     bundles->icons = ReadDiscFile(disc, kCaptainIconBundle, kMostPictureBundle);
                     bundles->sidekicks = ReadDiscFile(disc, kSidekickPictureBundle, kMostPictureBundle);
+                    const auto main = ReadDiscFile(disc, kMainPictureBundle, kMostPictureBundle);
+                    // The HUD's copies of the heads: a pack may name those instead.
+                    std::vector<std::uint8_t> hud;
+                    try
+                    {
+                        hud = ReadDiscFile(disc, kInGamePictureBundle, kMostPictureBundle);
+                    }
+                    catch (const std::exception&)
+                    {
+                    }
+                    for (std::size_t team = 0; team < bundles->heads.size(); ++team)
+                    {
+                        const ByteView head = BundleEntry({main.data(), main.size()}, CaptainHeadHash(int(team)));
+                        bundles->heads[team].assign(head.data, head.data + head.size);
+                        Picture own;
+                        PackKey key;
+                        if (!DecodePicture(head, own) || !TexturePackKey(head, key)) continue;
+                        auto& textures = bundles->head_textures[team];
+                        textures.push_back({key, false});
+                        const ByteView copies[] = {
+                            BundleEntry({main.data(), main.size()}, CaptainRightHeadHash(int(team))),
+                            BundleEntry({hud.data(), hud.size()}, CaptainHudHeadHash(int(team)))};
+                        for (const ByteView copy : copies)
+                        {
+                            Picture picture;
+                            if (TexturePackKey(copy, key) && DecodePicture(copy, picture))
+                                textures.push_back({key, MirrorsPicture(own, picture)});
+                        }
+                    }
+                    const ByteView sidekicks{bundles->sidekicks.data(), bundles->sidekicks.size()};
+                    for (std::size_t team = 0; team < bundles->icon_textures.size(); ++team)
+                        for (std::size_t sidekick = 0; sidekick < bundles->icon_textures[team].size(); ++sidekick)
+                        {
+                            PackKey key;
+                            if (TexturePackKey(BundleEntry(sidekicks, SidekickIconPath(int(sidekick), int(team))), key))
+                                bundles->icon_textures[team][sidekick] = key;
+                        }
                 }
                 catch (const std::exception& error)
                 {
@@ -12202,11 +12934,33 @@ private:
         if (name.empty() || !renderer_) return nullptr;
         const PictureBundles* bundles = GamePictureBundles();
         if (!bundles) return nullptr;
-        if (const auto it = picture_textures_.find(name); it != picture_textures_.end()) return it->second;
-        SDL_Texture* texture = nullptr;
         const auto& bytes = sidekick ? bundles->sidekicks : bundles->icons;
+        return PictureTexture(name, [&] { return BundleEntry({bytes.data(), bytes.size()}, name); });
+    }
+
+    // A captain's head of the game's Choose Sidekicks field (facing right) to
+    // draw `size` across: a texture pack's HD picture, or the game's.
+    SDL_Texture* CaptainHead(int team, float size)
+    {
+        if (team < 0 || team >= int(mscharged::platform::kCaptainCount) || !renderer_) return nullptr;
+        const PictureBundles* bundles = GamePictureBundles();
+        if (!bundles) return nullptr;
+        if (const HdPictures* hd = HdGamePictures())
+            if (SDL_Texture* texture = HdTexture("head:" + std::to_string(team), hd->heads[std::size_t(team)], size))
+                return texture;
+        const auto& head = bundles->heads[std::size_t(team)];
+        return PictureTexture("head:" + std::to_string(team), [&] { return ByteView{head.data(), head.size()}; });
+    }
+
+    // The texture of a picture by its key, made from `file` (a texture's
+    // bytes) the first time; null for none.
+    template <typename File>
+    SDL_Texture* PictureTexture(const std::string& key, File file)
+    {
+        if (const auto it = picture_textures_.find(key); it != picture_textures_.end()) return it->second;
+        SDL_Texture* texture = nullptr;
         Picture picture;
-        if (DecodePicture(BundleEntry({bytes.data(), bytes.size()}, name), picture))
+        if (DecodePicture(file(), picture))
         {
             texture = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, picture.width,
                                         picture.height);
@@ -12221,7 +12975,227 @@ private:
                 SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR);
             }
         }
-        picture_textures_[name] = texture;
+        picture_textures_[key] = texture;
+        return texture;
+    }
+
+    // HD pictures of the heads and the sidekicks' icons from the texture
+    // packs the game uses with the settings shown (mods.*: the packs folder's
+    // packs in the player's order, without those switched off), picked as the
+    // game picks its images: the first pack's, in a pack the first image of a
+    // name; of a head, any of the game's copies. PNG images only (where a DDS
+    // one would be used, the game's picture stays). Read on a worker again
+    // when the image, the packs or their settings change; kept at most
+    // kMostHdPicture across and made into textures at the size drawn.
+    struct HdPicture
+    {
+        int size = 0; // square; 0: none
+        std::vector<std::uint8_t> rgba;
+    };
+    struct HdPictures
+    {
+        std::array<HdPicture, mscharged::platform::kCaptainCount> heads;
+        std::array<std::array<HdPicture, mscharged::platform::kSidekickCount>, mscharged::platform::kCaptainCount>
+            icons;
+        int found = 0;
+    };
+    BackgroundJob<std::shared_ptr<const HdPictures>> hd_job_;
+    std::shared_ptr<const HdPictures> hd_pictures_;
+    std::string hd_settings_; // what hd_pictures_ are (being) read for; empty: nothing
+    int hd_frame_ = -1;       // the frame the settings were last compared in
+    std::map<std::string, SDL_Texture*> hd_textures_; // by picture and size; null: none
+    static constexpr int kMostHdPicture = 256;
+    static constexpr std::size_t kMostHdImage = 16u << 20; // an image file's bytes
+
+    void ClearHdTextures()
+    {
+        for (auto& [name, texture] : hd_textures_)
+            if (texture) SDL_DestroyTexture(texture);
+        hd_textures_.clear();
+    }
+
+    // The HD pictures of the game image's bundles (pictures_), once read;
+    // null without texture packs or while they are read.
+    const HdPictures* HdGamePictures()
+    {
+        if (hd_frame_ == ImGui::GetFrameCount() || !pictures_) return hd_pictures_.get();
+        hd_frame_ = ImGui::GetFrameCount();
+        if (auto taken = hd_job_.Take())
+        {
+            hd_pictures_ = std::move(*taken);
+            ClearHdTextures();
+            if (hd_pictures_ && hd_pictures_->found)
+                platform::SessionLogLine("Game pictures: " + std::to_string(hd_pictures_->found)
+                                         + " in HD from the texture packs");
+        }
+        std::string settings;
+        if (draft_.texture_packs && pictures_->error.empty())
+        {
+            settings = PathUtf8(pictures_->disc) + '\n' + PathUtf8(TextureFolder()) + '\n'
+                + draft_.texture_pack_order + '\n' + draft_.texture_packs_off;
+            // The Extras page's latest look at the folder: packs added or taken away.
+            for (const auto& pack : pack_library_.Packs())
+                settings += '\n' + pack.name + '|' + std::to_string(pack.textures);
+        }
+        if (settings != hd_settings_)
+        {
+            hd_settings_ = settings;
+            hd_pictures_.reset();
+            ClearHdTextures();
+            if (settings.empty()) hd_job_.Drop();
+            else
+                hd_job_.Start([bundles = pictures_, folder = TextureFolder(), order = draft_.texture_pack_order,
+                               off = draft_.texture_packs_off] {
+                    return ReadHdPictures(*bundles, folder, order, off);
+                });
+        }
+        return hd_pictures_.get();
+    }
+
+    static std::shared_ptr<const HdPictures> ReadHdPictures(const PictureBundles& bundles, const fs::path& folder,
+                                                            const std::string& order, const std::string& off_list)
+    {
+        constexpr std::size_t captains = mscharged::platform::kCaptainCount,
+                              sidekicks = mscharged::platform::kSidekickCount;
+        auto pictures = std::make_shared<HdPictures>();
+        // The pictures each texture of the game is: a head's slot is its team, an icon's
+        // captains + team * sidekicks + sidekick; `copy` orders a head's copies.
+        using Key = std::tuple<std::uint64_t, std::uint32_t, std::uint32_t, std::uint32_t>;
+        struct Wanted
+        {
+            std::size_t slot;
+            std::size_t copy;
+            bool mirrored;
+        };
+        std::map<Key, std::vector<Wanted>> wanted;
+        const auto key_of = [](const PackKey& key) { return Key{key.hash, key.width, key.height, key.format}; };
+        for (std::size_t team = 0; team < captains; ++team)
+        {
+            const auto& textures = bundles.head_textures[team];
+            for (std::size_t copy = 0; copy < textures.size(); ++copy)
+                wanted[key_of(textures[copy].key)].push_back({team, copy, textures[copy].mirrored});
+            for (std::size_t sidekick = 0; sidekick < sidekicks; ++sidekick)
+                if (const auto& key = bundles.icon_textures[team][sidekick])
+                    wanted[key_of(*key)].push_back({captains + team * sidekicks + sidekick, 0, false});
+        }
+        if (wanted.empty()) return pictures;
+
+        struct Candidate
+        {
+            std::size_t pack, copy, image;
+            bool mirrored;
+        };
+        std::vector<std::vector<Candidate>> candidates(captains + captains * sidekicks);
+        std::vector<std::unique_ptr<platform::TexturePackFiles>> packs;
+        const auto off = platform::SplitPackNames(off_list);
+        for (const auto& pack :
+             platform::OrderTexturePacks(platform::FindTexturePacks(folder), platform::SplitPackNames(order)))
+        {
+            if (!pack.error.empty() || std::find(off.begin(), off.end(), pack.name) != off.end()) continue;
+            try
+            {
+                packs.push_back(std::make_unique<platform::TexturePackFiles>(pack, bundles.game_id));
+            }
+            catch (const std::exception&)
+            {
+                continue;
+            }
+            const auto& images = packs.back()->Images();
+            std::set<Key> seen;
+            for (std::size_t image = 0; image < images.size(); ++image)
+            {
+                const auto slash = images[image].rfind('/');
+                const auto name = platform::ParseReplacementName(
+                    slash == std::string::npos ? std::string_view(images[image])
+                                               : std::string_view(images[image]).substr(slash + 1));
+                if (!name || name->palette) continue;
+                const Key key{name->hash, name->width, name->height, name->format};
+                if (!seen.insert(key).second) continue;
+                if (const auto it = wanted.find(key); it != wanted.end())
+                    for (const auto& want : it->second)
+                        candidates[want.slot].push_back({packs.size() - 1, want.copy, image, want.mirrored});
+            }
+        }
+        for (std::size_t slot = 0; slot < candidates.size(); ++slot)
+        {
+            auto& list = candidates[slot];
+            std::sort(list.begin(), list.end(), [](const Candidate& a, const Candidate& b) {
+                return std::tie(a.pack, a.copy, a.image) < std::tie(b.pack, b.copy, b.image);
+            });
+            HdPicture& picture = slot < captains
+                ? pictures->heads[slot]
+                : pictures->icons[(slot - captains) / sidekicks][(slot - captains) % sidekicks];
+            for (const auto& candidate : list)
+            {
+                const auto& files = *packs[candidate.pack];
+                if (!ReadHdPicture(files, files.Images()[candidate.image], candidate.mirrored, picture)) continue;
+                ++pictures->found;
+                break;
+            }
+        }
+        return pictures;
+    }
+
+    // A pack's PNG image as a square picture at most kMostHdPicture across
+    // (`mirrored`: turned left to right); false for another or a damaged image.
+    static bool ReadHdPicture(const platform::TexturePackFiles& files, const std::string& path, bool mirrored,
+                              HdPicture& out)
+    {
+        static constexpr std::uint8_t kPngSignature[] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+        constexpr std::uint32_t kMostSide = 4096;
+        std::vector<std::uint8_t> bytes;
+        if (path.size() < 4 || Lowercase(path.substr(path.size() - 4)) != ".png" || !files.Read(path, bytes)
+            || bytes.size() < 24 || bytes.size() > kMostHdImage
+            || std::memcmp(bytes.data(), kPngSignature, sizeof kPngSignature) != 0)
+            return false;
+        // The size in the header (IHDR), before a huge image is decoded.
+        const auto be32 = [&](std::size_t at) {
+            return std::uint32_t(bytes[at]) << 24 | std::uint32_t(bytes[at + 1]) << 16
+                | std::uint32_t(bytes[at + 2]) << 8 | bytes[at + 3];
+        };
+        const std::uint32_t width = be32(16), height = be32(20);
+        if (width == 0 || width != height || width > kMostSide) return false;
+        SurfacePtr loaded(SDL_LoadPNG_IO(SDL_IOFromConstMem(bytes.data(), bytes.size()), true), SDL_DestroySurface);
+        if (!loaded) return false;
+        SurfacePtr image(SDL_ConvertSurface(loaded.get(), SDL_PIXELFORMAT_RGBA32), SDL_DestroySurface);
+        if (!image || image->w != image->h || image->w <= 0) return false;
+        while (image->w > kMostHdPicture)
+            if (!(image = HalfSize(image.get()))) return false;
+        out.size = image->w;
+        out.rgba.resize(std::size_t(out.size) * std::size_t(out.size) * 4);
+        for (int y = 0; y < out.size; ++y)
+        {
+            const auto* from =
+                static_cast<const std::uint8_t*>(image->pixels) + std::size_t(y) * std::size_t(image->pitch);
+            auto* to = out.rgba.data() + std::size_t(y) * std::size_t(out.size) * 4;
+            if (!mirrored) std::memcpy(to, from, std::size_t(out.size) * 4);
+            else
+                for (int x = 0; x < out.size; ++x) std::memcpy(to + x * 4, from + (out.size - 1 - x) * 4, 4);
+        }
+        return true;
+    }
+
+    // The texture of an HD picture to draw `size` across (UI units): the
+    // smallest of its halvings with at least that many pixels.
+    SDL_Texture* HdTexture(const std::string& name, const HdPicture& picture, float size)
+    {
+        if (picture.size <= 0) return nullptr;
+        const float pixels = size * metrics_.density;
+        int level = picture.size;
+        while (level / 2 >= 16 && float(level / 2) >= pixels) level /= 2;
+        const std::string key = name + '@' + std::to_string(level);
+        if (const auto it = hd_textures_.find(key); it != hd_textures_.end()) return it->second;
+        SurfacePtr image(SDL_CreateSurfaceFrom(picture.size, picture.size, SDL_PIXELFORMAT_RGBA32,
+                                               const_cast<std::uint8_t*>(picture.rgba.data()), picture.size * 4),
+                         SDL_DestroySurface);
+        while (image && image->w > level) image = HalfSize(image.get());
+        SDL_Texture* texture = image ? SDL_CreateTextureFromSurface(renderer_, image.get()) : nullptr;
+        if (texture)
+        {
+            SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+            SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR);
+        }
+        hd_textures_[key] = texture;
         return texture;
     }
 
@@ -12387,6 +13361,7 @@ private:
             || (CancelPressed() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)))
         {
             CloseReplayStats();
+            nav_cancel_taken_ = true;
             return;
         }
         if (!replay_stats_)
@@ -13041,7 +14016,7 @@ private:
 
         ImGui::SetCursorScreenPos(pos);
         ImGui::BeginDisabled(!can_select);
-        const bool picked = ImGui::InvisibleButton("##texture_folder", {refresh_x - Dp(10) - pos.x, height});
+        const bool picked = ClickArea("##texture_folder", {refresh_x - Dp(10) - pos.x, height});
         ImGui::EndDisabled();
         const float hover = Animate(ImGui::GetID("##texture_folder_hover"), ImGui::IsItemHovered() && can_select, 12.0f);
         draw->AddRectFilled(pos, max, Col(Mix(Mix(color::field, color::card, 0.45f), color::field, hover)), Dp(12));
@@ -13605,7 +14580,7 @@ private:
             float hover = 0.0f;
             if (links)
             {
-                const bool pressed = ImGui::InvisibleButton("##pill", size);
+                const bool pressed = ClickArea("##pill", size);
                 hover = Animate(ImGui::GetItemID(), ImGui::IsItemHovered(), 12.0f);
                 const std::string url = std::string("https://github.com/") + names[i];
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", url.c_str());
@@ -13953,6 +14928,31 @@ private:
     std::map<SDL_JoystickID, std::array<bool, platform::GamepadStickDirectionCount>> stick_held_;
     std::set<std::pair<SDL_JoystickID, platform::GamepadInput>> pad_inputs_held_;
     bool pad_capture_release_ = false;
+    // Keyboard and gamepad focus (#147, KeepNavFocus): the D-pad direction
+    // the left stick presses (left, right, up, down; -1 none), whether a live
+    // stick preview was on screen (the sticks then only move it), the Play
+    // button and each page's sidebar row as drawn this frame (no ID: not
+    // drawn), the page whose contents were drawn (this frame, the last), the
+    // ##page child, whether Right from a sidebar row may enter the page, the
+    // row LB/RB moved the focus to (until when it follows the group's
+    // unfolding), the item active last frame, and whether the start is over.
+    int stick_direction_ = -1;
+    bool sticks_tested_ = false;
+    NavTarget nav_play_;
+    NavTarget nav_rows_[PageCount];
+    int nav_drawn_page_ = -1;
+    int nav_page_ = -1;
+    ImGuiWindow* nav_page_window_ = nullptr;
+    ImGuiWindow* nav_scrolled_ = nullptr;
+    ImGuiWindow* nav_window_ = nullptr;
+    bool nav_enter_ = false;
+    ImGuiID nav_follow_ = 0;
+    double nav_follow_until_ = 0.0;
+    ImGuiID nav_last_active_ = 0;
+    bool nav_cancel_taken_ = false;
+    bool nav_dialog_ = false;
+    ImGuiID nav_home_ = 0;
+    bool nav_started_ = false;
     // Wii Remote / DolphinBar detection for the Controls and Play pages (non-blocking).
     platform::WiimoteHidProbe wii_probe_;
     // Windows: Bluetooth Wii Remotes; scans continuously while Controls is open.
@@ -13996,6 +14996,9 @@ private:
     bool config_ok_ = false;
     bool dirty_ = false;
     bool play_prompt_ = false;
+    // Play pressed while the online sign-in was still on its way (StartWaitsForSignIn).
+    std::optional<std::chrono::steady_clock::time_point> start_after_sign_in_;
+    static constexpr std::chrono::seconds kSignInWait{6};
     float profile_actions_ = 0.0f; // Player profile: where the rows' actions start, from the value
     // A set's go seen: start its game (once per set and launcher).
     bool competitive_go_ = false;
@@ -14176,6 +15179,13 @@ private:
     // The WFC server's count of players online (top bar of the Play page).
     std::unique_ptr<PlayersOnline> players_online_;
     std::optional<PlayersOnline::Count> online_count_;
+    // The games anyone may watch live (the Live page), asked while it shows.
+    std::unique_ptr<LiveGames> live_games_;
+    std::string live_server_; // the server live_games_ asks
+    LiveGames::State live_state_;
+    bool live_captured_ = false;     // a development capture's list was read
+    std::optional<LiveGame> tune_in_; // the game the "Tune in?" prompt is about
+    bool tune_in_prompt_ = false;     // open the prompt
     // The server's message for the Play page, and its Markdown's blocks.
     std::unique_ptr<ServerMessageFetch> server_message_fetch_;
     std::optional<ServerMessage> server_message_;
@@ -14280,13 +15290,15 @@ int main(int argc, char** argv)
         }
         if (arg == "--help")
         {
-            std::cout << "Usage: recharged [launch settings] [--launcher] [--version]\n" << LaunchOptionsHelp <<
+            std::cout << "Usage: recharged [launch settings] [--play] [--launcher] [--version]\n"
+                      << LaunchOptionsHelp <<
                          "Supplying --disc/--disk starts the original game runtime directly when included in this build.\n"
+                         "--play starts it with the image chosen in the launcher (the launcher opens without one).\n"
                          "--non-interactive makes that run a startup diagnostic: it ends once its first frame is captured,\n"
                          "or fails after 90 s.\n"
                          "Use --launcher to open settings; launcher checks and explicit runtime modes keep their selected mode.\n"
                          "Development checks: --smoke-test | --screenshot FILE [--page play|online-settings|rules|sidekicks|game|"
-                         "graphics|controls|extras|advanced|replays|about]\n";
+                         "graphics|controls|extras|advanced|live|replays|about]\n";
 #ifdef MSCHARGED_HAS_GAME_STARTUP
             std::cout << "Original startup prototype: --experimental-startup [--config FILE] (not playable)\n";
 #endif
@@ -14323,6 +15335,7 @@ int main(int argc, char** argv)
         }
         if (arg == "--smoke-test") options.smoke_test = true;
         else if (arg == "--launcher") options.launcher = true;
+        else if (arg == "--play") options.play = true;
         else if (arg == "--experimental-startup") options.experimental_startup = true;
         else if (arg == "--experimental-scene") options.experimental_scene = true;
         else if (arg == "--experimental-frontend") options.experimental_frontend = true;
@@ -14428,7 +15441,25 @@ int main(int argc, char** argv)
     // --disc starts the game without the launcher. A replay without --disc
     // opens the launcher, which finds the image it was recorded with and
     // starts it.
-    if (!runtime_modes && options.launch.disc && !launcher_requested)
+    // --play (#147) starts the game with the settings' disc the same way; with
+    // no usable disc set there it opens the launcher, which shows why. (A
+    // replay still goes through the launcher: it finds the image it needs.)
+    if (options.launch.replay) options.play = false;
+    if (!runtime_modes && options.play && !options.launch.disc && !launcher_requested)
+    {
+        try
+        {
+            const char* base = SDL_GetBasePath();
+            const auto launch = LoadLaunch(options.launch, base ? PathFromUtf8(base) : fs::path());
+            std::error_code error;
+            options.play = !launch.disc_path.empty() && fs::is_regular_file(launch.disc_path, error);
+        }
+        catch (const std::exception&)
+        {
+            options.play = false;
+        }
+    }
+    if (!runtime_modes && (options.launch.disc || options.play) && !launcher_requested)
     {
         options.experimental_frontend = true;
         options.direct_game = true;
@@ -14518,7 +15549,8 @@ int main(int argc, char** argv)
             std::vector<char*> arguments;
             for (int i = 0; i < argc; ++i)
                 if (std::string_view(argv[i]) != "--experimental-frontend" &&
-                    std::string_view(argv[i]) != "--experimental-options") arguments.push_back(argv[i]);
+                    std::string_view(argv[i]) != "--experimental-options" && std::string_view(argv[i]) != "--play")
+                    arguments.push_back(argv[i]);
             arguments.push_back(nullptr);
             return RunOriginalGame(static_cast<int>(arguments.size()) - 1, arguments.data(),
                 nullptr, options.direct_game, options.experimental_options ?

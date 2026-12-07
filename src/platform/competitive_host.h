@@ -66,6 +66,7 @@ public:
     {
         std::int64_t match = 0;
         std::string opponent;
+        bool random = false; // a search found the opponent (not a friend's set)
     };
     std::optional<SetStart> TakeSetStart();
     // On the game's thread after Observe: the set this game played is done
@@ -185,23 +186,26 @@ public:
     // On the game's thread after Observe: the set this game plays, for the
     // Discord status: the opponent, the games won and lost so far and how
     // many the series has, and both players' standings on mariostrikers.gg
-    // (for its RANKED screens); none outside a set's game.
+    // and flags (two capital letters, empty for none; for its RANKED
+    // screens); none outside a set's game.
     struct SetStatus
     {
         std::string opponent;
         int won = 0, lost = 0, games = 0;
         MarioStrikersStanding own_standing, opponent_standing;
+        std::string own_country, opponent_country;
     };
     std::optional<SetStatus> CurrentSet();
 
     // On the game's thread after Observe: outside a set while the game is in
     // RANKED, the opponent (their WFC profile in the draft, 0 before it) and
-    // the players' standings on mariostrikers.gg, once the server answered;
-    // none before or without.
+    // the players' standings on mariostrikers.gg and flags (as SetStatus's),
+    // once the server answered; none before or without.
     struct RankedStandings
     {
         unsigned opponent = 0;
         MarioStrikersStanding own, theirs;
+        std::string own_country, their_country;
         bool operator==(const RankedStandings&) const = default;
     };
     std::optional<RankedStandings> CurrentRanked();
@@ -235,6 +239,11 @@ public:
     // its profile yet (the site hasn't answered, or a server before 1.3.17):
     // a RANKED draft outside a set would end at once.
     bool RankedTicketMissing();
+    // No ticket because mariostrikers.gg has no profile for the player's
+    // Discord account, which RANKED needs there (the login of their Discord
+    // sign-in never reached it): the launcher's next start or a new Discord
+    // sign-in makes it.
+    bool RankedNeedsSiteProfile();
 
     // A challenge to this player while the game is in its menus (not in a
     // match, not a set's game): what the host's card asks, or none.
@@ -379,6 +388,9 @@ private:
     std::optional<SignedRankedTicket> own_ticket_;
     unsigned own_ticket_version_ = 0, own_ticket_taken_ = 0;
     bool own_ticket_missing_said_ = false;
+    // The server's last answer: no ticket for want of a mariostrikers.gg
+    // profile (for own_elo_profile_).
+    bool own_needs_site_profile_ = false;
 
     // A set's game: the set, the module's stage of it (ChargedSetStage), the
     // series reports not out yet, whether the set was called off or its
@@ -395,6 +407,7 @@ private:
     std::string set_opponent_;
     std::string set_opponent_avatar_, set_opponent_mii_;
     MarioStrikersStanding set_own_standing_, set_opponent_standing_;
+    std::string set_own_country_, set_opponent_country_;
     int set_games_ = 0;
     // Its turn and stadium (ProfileMatch::first_pick, MatchRules::stadium),
     // for the rematch's.

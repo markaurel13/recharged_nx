@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstring>
 #include <iterator>
+#include <tuple>
 
 namespace mscharged::platform
 {
@@ -288,8 +289,10 @@ bool CompetitiveHost::Observe(const ChargedWfcSnapshot& wfc, const ChargedPresen
 
     // The games of a series played by competitive rules, each counted when it
     // ends; the series is reported once one side has won it, or when the
-    // match ends before (a player left).
-    const bool in_series = presence && wfc.competitive && presence->in_match && presence->ranked;
+    // match ends before (a player left). A set's games meet in RANKED, which
+    // the presence snapshot's `ranked` leaves out (they are unranked): the
+    // module's own RANKED flag counts them.
+    const bool in_series = presence && wfc.competitive && presence->in_match && wfc.ranked_online;
     if (in_series && wfc.competitive_setups != series_setup_)
     {
         series_setup_ = wfc.competitive_setups;
@@ -442,7 +445,7 @@ std::optional<CompetitiveHost::RankedStandings> CompetitiveHost::CurrentRanked()
     std::lock_guard<std::mutex> lock(mutex_);
     if (!ranked_on_ || !ranked_) return std::nullopt;
     // Asked before the draft named the opponent: the player's own meanwhile.
-    if (ranked_->opponent != ranked_opponent_) return RankedStandings{0, ranked_->own, {}};
+    if (ranked_->opponent != ranked_opponent_) return RankedStandings{0, ranked_->own, {}, ranked_->own_country, {}};
     return ranked_;
 }
 
@@ -479,6 +482,12 @@ bool CompetitiveHost::RankedTicketMissing()
     return login_profile_ && (!own_ticket_ || own_elo_profile_ != login_profile_);
 }
 
+bool CompetitiveHost::RankedNeedsSiteProfile()
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return login_profile_ && own_elo_profile_ == login_profile_ && own_needs_site_profile_;
+}
+
 std::optional<CompetitiveHost::SetStatus> CompetitiveHost::CurrentSet()
 {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -490,6 +499,8 @@ std::optional<CompetitiveHost::SetStatus> CompetitiveHost::CurrentSet()
         set_opponent_mii_ = match_->opponent.mii_data;
         set_own_standing_ = match_->you_mariostrikers;
         set_opponent_standing_ = match_->opponent.mariostrikers;
+        set_own_country_ = match_->you_country;
+        set_opponent_country_ = match_->opponent.country;
         set_games_ = match_->rules.games;
         set_first_pick_ = match_->tournament.id ? std::string() : match_->first_pick;
         set_stadium_ = match_->rules.stadium;
@@ -500,6 +511,8 @@ std::optional<CompetitiveHost::SetStatus> CompetitiveHost::CurrentSet()
     status.opponent = set_opponent_;
     status.own_standing = set_own_standing_;
     status.opponent_standing = set_opponent_standing_;
+    status.own_country = set_own_country_;
+    status.opponent_country = set_opponent_country_;
     status.games = set_games_;
     // The games this game counted (the game's thread keeps them).
     if (series_match_ == set_)
@@ -907,14 +920,15 @@ void CompetitiveHost::AskRankedStandings(ProfileService& api, Clock::time_point 
         ++ranked_asks_;
         next_ranked_ = now + kRankedAgain;
     }
-    RankedStandings standings{opponent, {}, {}};
+    RankedStandings standings{opponent, {}, {}, {}, {}};
     bool both = true;
     try
     {
-        for (auto [profile, standing] : {std::pair{own, &standings.own}, std::pair{opponent, &standings.theirs}})
+        for (auto [profile, standing, country] : {std::tuple{own, &standings.own, &standings.own_country},
+                                                  std::tuple{opponent, &standings.theirs, &standings.their_country}})
             if (profile)
             {
-                auto found = api.WfcStanding(profile);
+                auto found = api.WfcStanding(profile, country);
                 both = both && found;
                 if (found) *standing = std::move(*found);
             }
@@ -994,11 +1008,13 @@ void CompetitiveHost::AskOwnElo(ProfileService& api, Clock::time_point now)
     }
     std::optional<std::int64_t> elo;
     std::optional<SignedRankedTicket> ticket;
+    bool needs_site_profile = false;
     try
     {
         auto own = api.WfcOwnStanding(profile);
         if (own.standing) elo = own.standing->elo;
         ticket = std::move(own.ticket);
+        needs_site_profile = own.needs_site_profile;
     }
     catch (const ProfileError& e)
     {
@@ -1017,16 +1033,21 @@ void CompetitiveHost::AskOwnElo(ProfileService& api, Clock::time_point now)
     {
         std::lock_guard<std::mutex> lock(mutex_);
         // Each ticket is newer than the last (its time): the game takes it.
-        // None now keeps the last one, which another profile's would not.
-        if (ticket || profile != own_elo_profile_)
+        // None now keeps the last one, which another profile's would not,
+        // nor a refusal for want of a mariostrikers.gg profile.
+        if (ticket || profile != own_elo_profile_ || (needs_site_profile && own_ticket_))
         {
             if (ticket && !own_ticket_) ticket_said = "RANKED drafts send the server's ticket of this ELO";
             if (ticket) own_ticket_missing_said_ = false;
             own_ticket_ = std::move(ticket);
             ++own_ticket_version_;
         }
-        // A RANKED draft needs one: asked again soon.
-        if (!own_ticket_ && ranked_on_)
+        if (needs_site_profile && !own_needs_site_profile_)
+            ticket_said = "RANKED has no ticket: mariostrikers.gg has no profile for this player's Discord account";
+        own_needs_site_profile_ = needs_site_profile;
+        // A RANKED draft needs one: asked again soon (not while the site has
+        // no profile, which a Discord login in the launcher makes).
+        if (!own_ticket_ && ranked_on_ && !needs_site_profile)
         {
             next_own_elo_ = std::min(next_own_elo_, now + kRankedAgain);
             if (!own_ticket_missing_said_) ticket_said = "RANKED has no ticket of this ELO from the server yet";
@@ -1516,7 +1537,7 @@ void CompetitiveHost::Work(ProfileService& api)
             else if (!set_ && activity_ == "game" && key != started_go_)
             {
                 started_go_ = key;
-                set_start_ = SetStart{current->id, current->opponent.name};
+                set_start_ = SetStart{current->id, current->opponent.name, current->random};
             }
         }
     }

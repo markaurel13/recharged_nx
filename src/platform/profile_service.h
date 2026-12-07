@@ -76,11 +76,14 @@ struct SignedRankedTicket
 };
 
 // One of the signed-in player's own WFC profiles: their standing, and the
-// RANKED ticket of their ELO.
+// RANKED ticket of their ELO. A server from 1.3.20 gives no ticket to a
+// Discord player mariostrikers.gg has no profile for, which would not rate
+// their RANKED ("ranked_blocked": "mariostrikers_profile").
 struct OwnStanding
 {
     std::optional<MarioStrikersStanding> standing;
     std::optional<SignedRankedTicket> ticket;
+    bool needs_site_profile = false;
 };
 
 // How mariostrikers.gg shows a title of a look (title_style): its colour and
@@ -431,6 +434,9 @@ struct ProfileMatch
     ProfilePlayer opponent;
     // This player's own standing (the opponent's is opponent.mariostrikers).
     MarioStrikersStanding you_mariostrikers;
+    // This player's flag, as opponent.country (servers from 1.3.24; empty
+    // before).
+    std::string you_country;
     std::string rule_set;
     MatchRules rules;
     std::string rules_hash;
@@ -848,8 +854,10 @@ public:
     std::vector<ProfilePlayer> FindPlayers(const std::string& name);
     // The mariostrikers.gg standing of whoever the WFC profile `profile_id`
     // plays for: none for a player without one, and until the server's site
-    // answered (servers from 1.3.9; 404 before).
-    std::optional<MarioStrikersStanding> WfcStanding(unsigned profile_id);
+    // answered (servers from 1.3.9; 404 before). `country`, if given, gets
+    // that player's flag (two capital letters; empty for none and from
+    // servers before 1.3.24).
+    std::optional<MarioStrikersStanding> WfcStanding(unsigned profile_id, std::string* country = nullptr);
     // One of the signed-in player's own WFC profiles: its standing as
     // WfcStanding, and its RANKED ticket once the server's site answered for
     // the player (none before, and from servers before 1.3.17).
