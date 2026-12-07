@@ -340,6 +340,8 @@ __attribute__((visibility("default"))) int charged_take_stadium(void)
 }
 
 static std::thread::id sLogOwnerThread{};
+static std::uint64_t sPumpRan = 0;
+static std::uint64_t sPumpMasked = 0;
 
 extern "C" __attribute__((visibility("default"))) void charged_pump_audio(void)
 {
@@ -347,19 +349,24 @@ extern "C" __attribute__((visibility("default"))) void charged_pump_audio(void)
     if (sLogOwnerThread == std::thread::id{} || std::this_thread::get_id() != sLogOwnerThread) return;
     if (!mscharged::platform::NativeInterruptsEnabled() ||
         mscharged::platform::NativeInterruptDispatchActive())
+    {
+        ++sPumpMasked;
         return;
+    }
     static bool s_pumping = false;
     if (s_pumping) return;
     static std::chrono::steady_clock::time_point s_last{};
     const auto now = std::chrono::steady_clock::now();
     if (s_last != std::chrono::steady_clock::time_point{} &&
-        now - s_last < std::chrono::milliseconds(2))
+        now - s_last < std::chrono::milliseconds(1))
         return;
     s_last = now;
     s_pumping = true;
+    ++sPumpRan;
     mscharged::platform::ServiceNativeAlarms();
     mscharged::platform::ServiceNativeInterruptController();
     mscharged::platform::ServiceNativeAI();
+    mscharged::platform::ServiceNativeInterruptController();
     s_pumping = false;
 #endif
 }
@@ -391,9 +398,11 @@ extern "C" __attribute__((visibility("default"))) void charged_log_upd_tasks(boo
                             if (std::strcmp(name, "Loading Task") == 0 && AsyncLoadingManager::Instance())
                             {
                                 auto* lm = AsyncLoadingManager::Instance();
-                                std::fprintf(stderr, "[task-spike] %s=%.2fms state=0x%X seq=%u comment=%s\n",
+                                std::fprintf(stderr, "[task-spike] %s=%.2fms state=0x%X seq=%u comment=%s (pump=%llu masked=%llu)\n",
                                              name, ms, tm->mCurrentState, lm->mSequenceState,
-                                             lm->mLoadingComment ? lm->mLoadingComment : "(null)");
+                                             lm->mLoadingComment ? lm->mLoadingComment : "(null)",
+                                             static_cast<unsigned long long>(sPumpRan),
+                                             static_cast<unsigned long long>(sPumpMasked));
                             }
                             else
                             {
@@ -414,6 +423,8 @@ extern "C" __attribute__((visibility("default"))) void charged_log_upd_tasks(boo
                 }
                 t = t->m_next;
             } while (t && t != first);
+            sPumpRan = 0;
+            sPumpMasked = 0;
         }
         ++s_frames;
         return;

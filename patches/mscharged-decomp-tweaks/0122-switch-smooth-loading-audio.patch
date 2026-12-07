@@ -30,7 +30,7 @@ index c6de024..66fe252 100644
          while (chunk != end)
          {
 +#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
-+            if ((pumpCount++ & 7) == 0) charged_pump_audio();
++            if ((pumpCount++ & 3) == 0) charged_pump_audio();
 +#endif
              ParseChunk(chunk);
              chunk = chunk->GetNextChunk();
@@ -55,7 +55,7 @@ index 423d69c..da581c8 100644
      for (i = 0; i < m_nNumProperties; i++)
      {
 +#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
-+        if ((i & 15) == 0) charged_pump_audio();
++        if ((i & 3) == 0) charged_pump_audio();
 +#endif
          inventory = m_pSAnimInventory;
          m_pSAnims[i]
@@ -208,7 +208,7 @@ index 8889f70..841cd2e 100644
  {
 +#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
 +    static thread_local unsigned s_pumpTick = 0;
-+    if ((++s_pumpTick & 63u) == 0u) charged_pump_audio();
++    if ((++s_pumpTick & 15u) == 0u) charged_pump_audio();
 +#endif
      return AllocateMemory(size, 8, false);
  }
@@ -217,7 +217,7 @@ index 8889f70..841cd2e 100644
  {
 +#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
 +    static thread_local unsigned s_pumpTick = 0;
-+    if ((++s_pumpTick & 63u) == 0u) charged_pump_audio();
++    if ((++s_pumpTick & 15u) == 0u) charged_pump_audio();
 +#endif
      return AllocateMemory(size, alignment, fromEnd);
  }
@@ -226,7 +226,7 @@ index 8889f70..841cd2e 100644
  {
 +#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
 +    static thread_local unsigned s_pumpTick = 0;
-+    if ((++s_pumpTick & 63u) == 0u) charged_pump_audio();
++    if ((++s_pumpTick & 15u) == 0u) charged_pump_audio();
 +#endif
      FreeMemory(ptr);
  }
