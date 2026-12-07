@@ -2,22 +2,24 @@ diff --git a/src/Game/Camera/CameraMan.cpp b/src/Game/Camera/CameraMan.cpp
 index c054003..190cd9e 100644
 --- a/src/Game/Camera/CameraMan.cpp
 +++ b/src/Game/Camera/CameraMan.cpp
-@@ -23,6 +23,9 @@
+@@ -23,6 +23,11 @@
  #include "NL/nlFile.h"
  #include "NL/nlMemory.h"
  #include "NL/nlSlotPool.h"
 +#if defined(MSCHARGED_TWEAKS)
 +#include "mscharged_tweaks.h"
++class cGame;
++extern cGame* g_pGame;
 +#endif
  
  #include <string.h>
  #include "NL/nlPrint.h"
-@@ -433,6 +436,10 @@ void cCameraManager::Update(float fDeltaT)
+@@ -433,6 +438,10 @@ void cCameraManager::Update(float fDeltaT)
          ImpostorManager* impostorManager = ImpostorManager::GetInstance();
          impostorManager->mUpdateClusters = cameraType != eCameraType_Gameplay;
          int updatePeriod = cameraType == eCameraType_Gameplay ? 2 : 1;
 +#if defined(MSCHARGED_TWEAKS)
-+        if (mscharged_tweak_performance_mode())
++        if (mscharged_tweak_performance_mode() && g_pGame != nullptr)
 +            updatePeriod = cameraType == eCameraType_Gameplay ? 10 : 5;
 +#endif
          ImpostorManager::GetInstance()->SetUpdatePeriod(updatePeriod);
