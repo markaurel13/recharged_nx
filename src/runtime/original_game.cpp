@@ -5352,14 +5352,17 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                 mscharged::platform::FrameFinished(); // the freeze watch (#121)
 #if defined(__SWITCH__)
                 const auto gx_now=ReadFrameTimingCounters();
+                AuroraGXFifoBreakdown fifo_now{};
+                aurora_get_gx_fifo_breakdown(&fifo_now);
                 if(frameTiming){ if(takeStadium)frameTiming->SetArena(takeStadium()); frameTiming->EndFrame(gx_now); }
                 {
                     static mscharged::runtime::FrameTimingCounters s_prev{};
+                    static AuroraGXFifoBreakdown s_prevFifo{};
                     static std::chrono::steady_clock::time_point s_winStart{};
                     static bool s_hasPrev=false;
                     static std::uint64_t s_gameUs=0;
                     static std::uint32_t s_cnt=0;
-                    if(!s_hasPrev){ s_prev=gx_now; s_winStart=gx_t0; s_hasPrev=true; }
+                    if(!s_hasPrev){ s_prev=gx_now; s_prevFifo=fifo_now; s_winStart=gx_t0; s_hasPrev=true; }
                     else {
                         s_gameUs+=gx_game_us;
                         if(++s_cnt>=60){
@@ -5392,7 +5395,23 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                                 static_cast<unsigned long long>(gx_now.cores.render[0]-s_prev.cores.render[0]),
                                 static_cast<unsigned long long>(gx_now.cores.render[1]-s_prev.cores.render[1]),
                                 static_cast<unsigned long long>(gx_now.cores.render[2]-s_prev.cores.render[2]));
-                            s_prev=gx_now; s_winStart=winNow; s_gameUs=0; s_cnt=0;
+                            const auto fms=[&](uint64_t a, uint64_t b){ return double(a-b)/1e6/d; };
+                            const uint64_t dCopy = fifo_now.copyTexNs - s_prevFifo.copyTexNs;
+                            const uint64_t dBp = fifo_now.bpNs - s_prevFifo.bpNs;
+                            const double nonCopyBpMs = dBp > dCopy ? double(dBp - dCopy)/1e6/d : 0.0;
+                            std::fprintf(stderr,
+                                "[fifo-prof] copyTex=%.2f(%.1f) draw=%.2f(%.1f) pipe=%.2f bind=%.2f uni=%.2f cmd=%.2f xf=%.2f bp=%.2f\n",
+                                fms(fifo_now.copyTexNs, s_prevFifo.copyTexNs),
+                                double(fifo_now.copyTexCount - s_prevFifo.copyTexCount)/d,
+                                fms(fifo_now.drawPrimNs, s_prevFifo.drawPrimNs),
+                                double(fifo_now.drawCount - s_prevFifo.drawCount)/d,
+                                fms(fifo_now.drawPipeNs, s_prevFifo.drawPipeNs),
+                                fms(fifo_now.drawBindNs, s_prevFifo.drawBindNs),
+                                fms(fifo_now.drawUniNs, s_prevFifo.drawUniNs),
+                                fms(fifo_now.drawCmdNs, s_prevFifo.drawCmdNs),
+                                fms(fifo_now.xfNs, s_prevFifo.xfNs),
+                                nonCopyBpMs);
+                            s_prev=gx_now; s_prevFifo=fifo_now; s_winStart=winNow; s_gameUs=0; s_cnt=0;
                         }
                     }
                 }

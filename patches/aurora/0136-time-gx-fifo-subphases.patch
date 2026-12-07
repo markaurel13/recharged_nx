@@ -1,0 +1,205 @@
+From: mscharged-port
+Subject: Time GX FIFO sub-phases for Switch telemetry
+
+diff --git a/include/aurora/gfx.h b/include/aurora/gfx.h
+index b8458b0..daad584 100644
+--- a/include/aurora/gfx.h
++++ b/include/aurora/gfx.h
+@@ -60,6 +60,21 @@ typedef struct {
+ void aurora_set_gx_phase_timing(bool enabled);
+ void aurora_get_gx_phase_times(AuroraGXPhaseTimes* times);
+ 
++typedef struct {
++  uint64_t copyTexNs;
++  uint64_t copyTexCount;
++  uint64_t drawPrimNs;
++  uint64_t drawCount;
++  uint64_t drawPipeNs;
++  uint64_t drawBindNs;
++  uint64_t drawUniNs;
++  uint64_t drawCmdNs;
++  uint64_t xfNs;
++  uint64_t bpNs;
++} AuroraGXFifoBreakdown;
++
++void aurora_get_gx_fifo_breakdown(AuroraGXFifoBreakdown* out);
++
+ void aurora_enable_vsync(bool enabled);
+ 
+ // Arm actual native GX FIFO execution before reconstructed module/statics.
+diff --git a/lib/gfx/frame.cpp b/lib/gfx/frame.cpp
+index 55dc190..09cbdee 100644
+--- a/lib/gfx/frame.cpp
++++ b/lib/gfx/frame.cpp
+@@ -1029,4 +1029,22 @@ void aurora_get_gx_phase_times(AuroraGXPhaseTimes* times) {
+     times->renderCores[core] = phase::g_cores[phase::RenderThread][core].load(std::memory_order_relaxed);
+   }
+ }
++
++void aurora_get_gx_fifo_breakdown(AuroraGXFifoBreakdown* out) {
++  namespace phase = aurora::gfx::phase_times;
++  if (out == nullptr) return;
++  const auto value = [](phase::Counter counter) { return phase::g_counters[counter].load(std::memory_order_relaxed); };
++  *out = AuroraGXFifoBreakdown{
++      .copyTexNs = value(phase::FifoCopyTex),
++      .copyTexCount = value(phase::FifoCopyTexCount),
++      .drawPrimNs = value(phase::FifoDrawPrim),
++      .drawCount = value(phase::FifoDrawCount),
++      .drawPipeNs = value(phase::FifoDrawPipe),
++      .drawBindNs = value(phase::FifoDrawBind),
++      .drawUniNs = value(phase::FifoDrawUni),
++      .drawCmdNs = value(phase::FifoDrawCmd),
++      .xfNs = value(phase::FifoXf),
++      .bpNs = value(phase::FifoBp),
++  };
++}
+ float aurora_get_fps() { return aurora::gfx::calculate_fps(); }
+diff --git a/lib/gfx/phase_times.hpp b/lib/gfx/phase_times.hpp
+index 5dc197f..5194e77 100644
+--- a/lib/gfx/phase_times.hpp
++++ b/lib/gfx/phase_times.hpp
+@@ -31,6 +31,16 @@ enum Counter : uint32_t {
+   DrawDoneFrames,
+   EmptyDrawDoneFrames,
+   Presents,
++  FifoCopyTex,
++  FifoCopyTexCount,
++  FifoDrawPrim,
++  FifoDrawCount,
++  FifoDrawPipe,
++  FifoDrawBind,
++  FifoDrawUni,
++  FifoDrawCmd,
++  FifoXf,
++  FifoBp,
+   CounterCount,
+ };
+ enum Thread : uint32_t { OwnerThread, FifoThread, RenderThread, ThreadCount };
+diff --git a/lib/gx/command_processor.cpp b/lib/gx/command_processor.cpp
+index af96f3f..907ee04 100644
+--- a/lib/gx/command_processor.cpp
++++ b/lib/gx/command_processor.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include "../gfx/depth_peek.hpp"
+ #include "../gfx/frame.hpp"
++#include "../gfx/phase_times.hpp"
+ #include "../gfx/recording.hpp"
+ #include "../internal.hpp"
+ #include "dolphin/gd/GDGeometry.h"
+@@ -459,7 +460,10 @@ ProcessResult process(const u8* data, u32 size) noexcept {
+ 
+     case CP_CMD_LOAD_BP_REG: {
+       const u32 value = reader.read<u32>();
+-      handle_bp(value);
++      {
++        const gfx::phase_times::Span bpSpan{gfx::phase_times::FifoBp};
++        handle_bp(value);
++      }
+       if (reg_get(value, 8, 24) == GX_BP_REG_DRAWDONE) {
+         return {static_cast<u32>(reader.offset()), true};
+       }
+@@ -473,6 +477,7 @@ ProcessResult process(const u8* data, u32 size) noexcept {
+     }
+ 
+     case CP_CMD_LOAD_XF_REG: {
++      const gfx::phase_times::Span xfSpan{gfx::phase_times::FifoXf};
+       const u32 header = reader.read<u32>();
+       const u32 count = ((header >> 16) & 0xFFFF) + 1;
+       const u16 addr = header & 0xFFFF;
+@@ -485,6 +490,7 @@ ProcessResult process(const u8* data, u32 size) noexcept {
+     case CP_CMD_LOAD_INDX_C:
+     case CP_CMD_LOAD_INDX_D: {
+       ZoneScopedN("LOAD_INDX");
++      const gfx::phase_times::Span xfSpan{gfx::phase_times::FifoXf};
+       const u32 arrayType = GX_POS_MTX_ARRAY + (opcode - CP_CMD_LOAD_INDX_A) / 0x08;
+       const u16 srcArrayIdx = reader.read<u16>();
+       const u16 addrLen = reader.read<u16>();
+@@ -634,6 +640,7 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Rang
+   const bool pipelineValid = cache.hasPipeline && (state.dirty & DirtyPipeline) == 0 && cache.fmt == fmt &&
+                              cache.lineMode == lineMode && cache.targetLayoutKey == targetLayoutKey;
+   if (!pipelineValid) {
++    const gfx::phase_times::Span pipeSpan{gfx::phase_times::FifoDrawPipe};
+     const bool hadPipeline = cache.hasPipeline;
+     const auto prevSampledTextures = cache.shaderInfo.sampledTextures;
+     const auto prevSampledIndTextures = cache.shaderInfo.sampledIndTextures;
+@@ -653,6 +660,7 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Rang
+   const bool bindGroupsValid =
+       (state.dirty & DirtyTextures) == 0 && cache.bindGeneration == texture::current_bind_generation();
+   if (!bindGroupsValid) {
++    const gfx::phase_times::Span bindSpan{gfx::phase_times::FifoDrawBind};
+     const auto prevBindGroup = cache.bindGroups.textureBindGroup;
+     resolve_sampled_textures(cache.shaderInfo);
+     cache.bindGroups = build_bind_groups(cache.shaderInfo);
+@@ -667,6 +675,7 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Rang
+   const bool uniformValid = (state.dirty & DirtyUniform) == 0 && cache.uniformRange.size != 0 &&
+                             (!cache.shaderInfo.coPlanar || sUniformCoPlanarGeneration == g_coPlanarState.generation);
+   if (!uniformValid) {
++    const gfx::phase_times::Span uniSpan{gfx::phase_times::FifoDrawUni};
+     cache.uniformRange = build_uniform(cache.shaderInfo);
+     sUniformCoPlanarGeneration = g_coPlanarState.generation;
+     state.dirty &= ~DirtyUniform;
+@@ -696,19 +705,22 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Rang
+     debug::draw_dump_draw(prim, vtxCount, cache.config, cache.shaderInfo);
+   }
+   cache.lastDrawFmt = fmt;
+-  gfx::push_draw_command(DrawData{
+-      .pipeline = cache.pipelineRef,
+-      .bindGroups = cache.bindGroups,
+-      .vertRange = vertRange,
+-      .idxRange = idxRange,
+-      .uniformRange = cache.uniformRange,
+-      .immediateData = immediates,
+-      .vtxCount = vtxCount,
+-      .indexCount = numIndices,
+-      .instanceCount = instanceCount,
+-      .dstAlpha = state.dstAlpha,
+-      .receiptTag = currentDrawReceipt,
+-  });
++  {
++    const gfx::phase_times::Span cmdSpan{gfx::phase_times::FifoDrawCmd};
++    gfx::push_draw_command(DrawData{
++        .pipeline = cache.pipelineRef,
++        .bindGroups = cache.bindGroups,
++        .vertRange = vertRange,
++        .idxRange = idxRange,
++        .uniformRange = cache.uniformRange,
++        .immediateData = immediates,
++        .vtxCount = vtxCount,
++        .indexCount = numIndices,
++        .instanceCount = instanceCount,
++        .dstAlpha = state.dstAlpha,
++        .receiptTag = currentDrawReceipt,
++    });
++  }
+ }
+ 
+ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Range vertRange) noexcept {
+@@ -741,6 +753,8 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, g
+ 
+ static void draw_prim(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, ByteReader& reader) noexcept {
+   ZoneScoped;
++  const gfx::phase_times::Span drawSpan{gfx::phase_times::FifoDrawPrim};
++  gfx::phase_times::count(gfx::phase_times::FifoDrawCount);
+   u32 vtxSize;
+   if (g_gxState.lastVtxFmt == fmt)
+     LIKELY { vtxSize = g_gxState.lastVtxSize; }
+diff --git a/lib/gx/regs.cpp b/lib/gx/regs.cpp
+index 80577da..6ddc47f 100644
+--- a/lib/gx/regs.cpp
++++ b/lib/gx/regs.cpp
+@@ -1,4 +1,5 @@
+ #include "regs.hpp"
++#include "../gfx/phase_times.hpp"
+ #include "../gfx/xfb.hpp"
+ #include "fifo.hpp"
+ 
+@@ -287,6 +288,8 @@ void bp_efb_copy(u8, u32 value) noexcept {
+     if (native_recording_configured()) gx::texture::end_frame();
+   } else {
+     debug::draw_dump_copy(g_gxState.texCopyDest, clear);
++    const gfx::phase_times::Span copyTexSpan{gfx::phase_times::FifoCopyTex};
++    gfx::phase_times::count(gfx::phase_times::FifoCopyTexCount);
+     copy_tex(g_gxState.texCopyDest, clear);
+   }
+ }
