@@ -42,24 +42,21 @@ struct Settings
     // relative path counts from the settings file, like the disc.
     std::string gamecube_disc;
     std::string language = "auto";
-#if defined(__SWITCH__)
-    int width = 889;
-    int height = 500;
-    bool fullscreen = true; // the console's screen
-#else
     int width = 1280;
     int height = 720;
+#if defined(__SWITCH__)
+    bool fullscreen = true; // the console's screen
+#else
     bool fullscreen = false;
 #endif
     // display.fullscreen_resolution: the display mode fullscreen switches the
     // display to while the game runs ("1280x720"), or desktop (the default):
     // the display keeps its own resolution.
     std::string fullscreen_resolution = "desktop";
+    bool vsync = true;
 #if defined(__SWITCH__)
-    bool vsync = false;
     std::string frame_rate = "60";
 #else
-    bool vsync = true;
     // display.frame_rate: original, display, unlimited or 30-1000 frames per
     // second (bootstrap/frame_rate.h). Above the original the host paces and
     // presents every frame; the game keeps its own speed.
