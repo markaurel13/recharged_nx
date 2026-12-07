@@ -481,29 +481,20 @@ extern "C" void __wrap_padUpdate(PadState* pad)
     const bool savedReadHandheld = pad->read_handheld;
     if (hasExternal) pad->read_handheld = false;
     __real_padUpdate(pad);
-    if ((pad->id_mask & 1) != 0)
     {
         static bool loggedOnce = false;
-        static u32 prevSig = 0;
         static u64 lastBtnLogTick = 0;
-        const u32 sig = (hasExternal ? 1u : 0u)
-            | ((savedReadHandheld ? 1u : 0u) << 1)
-            | ((pad->active_handheld ? 1u : 0u) << 2)
-            | ((styles[0] != 0 ? 1u : 0u) << 3)
-            | ((styles[1] != 0 ? 1u : 0u) << 4)
-            | (static_cast<u32>(pad->active_id_mask) << 8);
         const u64 now = armGetSystemTick();
         const bool btnPressed = (pad->buttons_cur != 0) && (now - lastBtnLogTick > armGetSystemTickFreq());
-        if (!loggedOnce || sig != prevSig || btnPressed)
+        if (!loggedOnce || btnPressed)
         {
             loggedOnce = true;
-            prevSig = sig;
             if (pad->buttons_cur != 0) lastBtnLogTick = now;
             std::fprintf(stderr,
-                "[switch-pad] mask=0x%02x savedHH=%d hasExt=%d activeMask=0x%02x activeHH=%d "
+                "[switch-pad] pad=%p mask=0x%02x savedHH=%d hasExt=%d activeMask=0x%02x activeHH=%d "
                 "hhStyle=0x%x no1..4=(0x%x,0x%x,0x%x,0x%x) btns=0x%llx\n",
-                pad->id_mask, savedReadHandheld ? 1 : 0, hasExternal ? 1 : 0,
-                pad->active_id_mask, pad->active_handheld ? 1 : 0,
+                static_cast<const void*>(pad), pad->id_mask, savedReadHandheld ? 1 : 0,
+                hasExternal ? 1 : 0, pad->active_id_mask, pad->active_handheld ? 1 : 0,
                 hidGetNpadStyleSet(HidNpadIdType_Handheld),
                 styles[0], styles[1], styles[2], styles[3],
                 static_cast<unsigned long long>(pad->buttons_cur));
