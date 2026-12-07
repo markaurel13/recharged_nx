@@ -19,7 +19,7 @@ index 234ae9e..b8c1d42 100644
      nlFree(reinterpret_cast<void*>(sFrameMemory[0][0]));
      nlFree(reinterpret_cast<void*>(sFrameMemory[0][1]));
      memset(sFrameMemory, 0, sizeof(sFrameMemory));
-@@ -189,8 +192,16 @@ bool glxInitMemory(
+@@ -189,7 +192,15 @@ bool glxInitMemory(
      sFrameMemorySizes[0] = frameMemSize1;
      sFrameMemorySizes[1] = frameMemSize2;
      sFrameMemoryInitialized = true;
@@ -35,7 +35,7 @@ index 234ae9e..b8c1d42 100644
  #endif
  }
  
-@@ -198,9 +209,13 @@ bool glxInitMemory(
+@@ -198,9 +209,12 @@ bool glxInitMemory(
  
  void glplatFrameAllocNextFrame()
  {
@@ -66,7 +66,7 @@ index 234ae9e..b8c1d42 100644
      GXInvalidateVtxCache();
      GXInvalidateTexAll();
  #endif
-@@ -472,9 +494,13 @@ void* glplatResourceAlloc(
+@@ -472,9 +494,12 @@ void* glplatResourceAlloc(
  
  void* glplatFrameAlloc(unsigned long size, eGLMemory memType)
  {
@@ -95,7 +95,7 @@ index 234ae9e..b8c1d42 100644
      return (void*)newTop;
  #endif
  }
-@@ -580,14 +612,11 @@ extern "C" int mscharged_rollback_frame_memory(const void** pointers, int capaci
+@@ -580,13 +612,10 @@ extern "C" int mscharged_rollback_frame_memory(const void** pointers, int capaci
  extern "C" void mscharged_rollback_reuse_frame_memory(void)
  {
 -#if defined(MSCHARGED_NATIVE) && defined(MSCHARGED_GAME_MODULE) && !defined(MSCHARGED_DIAGNOSTIC_RESOURCE_POOLS)
