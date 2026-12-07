@@ -4753,11 +4753,7 @@ int mscharged::RunOriginalGame(int argc, char** argv,
         };
         wgpu::Texture retainedEFB;
         Check(!resizeCheck || nativeSend, "Resize qualification requires source-native send");
-        bool hasOuterPrev=false;
-        std::chrono::steady_clock::time_point outerPrevEnd{};
         while(!exit && (interactive || !snapshot)) {
-            const auto outerAur0=std::chrono::steady_clock::now();
-            const auto outerBotUs=hasOuterPrev ? static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(outerAur0-outerPrevEnd).count()) : 0ull;
             for(const auto* event=aurora_update();event->type!=AURORA_NONE;++event) {
                 if(event->type!=AURORA_EXIT)continue;
                 // Closing: the game's own shutdown may end the process.
@@ -4771,7 +4767,6 @@ int mscharged::RunOriginalGame(int argc, char** argv,
 #endif
                 exit=true;
             }
-            const auto outerAurUs=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-outerAur0).count());
             if(exit)break;
             // The fullscreen hotkey (Alt+Return unless set otherwise): fullscreen or a window, for this run (issue #77).
             switch(mscharged::platform::ServiceFullscreenHotkey()) {
@@ -4876,10 +4871,7 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                 }
             }
             const auto now=std::chrono::steady_clock::now();
-            const auto outerPace0=std::chrono::steady_clock::now();
             if(framePacing) framePacing->Update(now);
-            const auto outerPaceUs=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-outerPace0).count());
-            std::uint64_t outerMenusUs=0, outerFeedUs=0, outerPadsUs=0;
             serviceChallengeCard(now);
 #if defined(__SWITCH__)
             const auto lp_menu0=std::chrono::steady_clock::now();
@@ -4890,7 +4882,6 @@ int mscharged::RunOriginalGame(int argc, char** argv,
 #endif
 #if defined(MSCHARGED_HAS_GAME_OVERLAY)
             if(hostMenus) {
-                const auto outerMenus0=std::chrono::steady_clock::now();
                 ChargedMenuSnapshot menu{};
                 const bool known=menuSnapshot(&menu,sizeof menu);
                 if(known && menuSamples.match) menu.network_match=CHARGED_NETWORK_ONLINE;
@@ -5045,7 +5036,6 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                     if(want && !cardPrompt.answer) cardPrompt.answer=*answer;
                     else if(!want) menuSamples.prompt=false;
                 }
-                outerMenusUs=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-outerMenus0).count());
             }
             // The online pages' data comes while the menus show.
             const bool menusShown=hostMenus && hostMenus->IsShown();
@@ -5071,7 +5061,6 @@ int mscharged::RunOriginalGame(int argc, char** argv,
             // box about friends, from each new answer of the lists: seen once
             // PRIVATE MATCH shows, never during a match.
             if(panelFeed && now-feedActivityAt>=std::chrono::milliseconds(250)) {
-                const auto outerFeed0=std::chrono::steady_clock::now();
                 feedActivityAt=now;
                 ChargedPresenceSnapshot game{};
                 const char* kind=presenceSnapshot && presenceSnapshot(&game,sizeof game)
@@ -5100,7 +5089,6 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                         texts::T("menus.status.show"),hint};
                 }
                 friendBox=std::move(box);
-                outerFeedUs=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-outerFeed0).count());
             }
             // The panel opened from its keys: the corner's hint has done its
             // job, from now on (issue #191).
@@ -5236,7 +5224,6 @@ int mscharged::RunOriginalGame(int argc, char** argv,
             if(hostOverlay) {
 #if defined(__SWITCH__)
                 {
-                    const auto outerPads0=std::chrono::steady_clock::now();
                     mscharged::g_dkPerfMode.store(launch.settings.performance_mode,std::memory_order_relaxed);
                     static bool s_fpsComboWasDown=false;
                     bool comboDown=false;
@@ -5262,7 +5249,6 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                             : std::nullopt);
                     }
                     s_fpsComboWasDown=comboDown;
-                    outerPadsUs=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-outerPads0).count());
                 }
 #endif
                 if(const auto rate=frameRate.Sample(frames,now)) hostOverlay->SetRate(*rate);
@@ -5319,9 +5305,7 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                         friendBoxShown ? +[] { sStatusFriends.fetch_add(1); } : +[] { sStatusCancels.fetch_add(1); });
                 else mscharged::platform::SetHotkeyClickArea(mscharged::platform::HostClickStatus,0,0,0,0,nullptr);
             }
-            const auto outerMem0=std::chrono::steady_clock::now();
             if(windowMemory) windowMemory->Service(now);
-            const auto outerMemUs=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-outerMem0).count());
 #if defined(__SWITCH__)
             // The CPU's boost clock while the game only loads (nx_init.cpp).
             if(presenceSnapshot && now-loadingChecked>=std::chrono::milliseconds(250)) {
@@ -5340,7 +5324,6 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                         lastRetrace=vi.retrace_count; retraceKnown=true;
                     }
                 }
-                const auto outerPre0=std::chrono::steady_clock::now();
                 const auto receipt=AuroraGXBeginDrawReceipt();
                 Check(receipt,"Native source draw receipt unavailable");
                 const float delta=std::chrono::duration<float>(now-previous).count(); previous=now;
@@ -5348,8 +5331,6 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                 // caught up, instead of growing it to the full-drain limit below.
                 aurora::gx::fifo::rebase_if_caught_up();
                 if(frameTiming)frameTiming->BeginFrame();
-                const auto outerPreUs=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-outerPre0).count());
-                const auto outerGapUs=hasOuterPrev ? static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(outerPre0-outerPrevEnd).count()) : 0ull;
 #if defined(__SWITCH__)
                 const auto gx_t0=std::chrono::steady_clock::now();
 #endif
@@ -5360,7 +5341,6 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                 observeOptions(); observeBoot(); observePresence(); observeCompetitive(); observeRanked(); observeNetplay(); observeOnlineMatch(); observeReplays(); AuroraGXEndDrawReceipt(); ++frames;
 #if defined(__SWITCH__)
                 const auto lp_end=std::chrono::steady_clock::now();
-                outerPrevEnd=lp_end; hasOuterPrev=true;
                 const auto gx_game_us=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(lp_end-gx_t0).count());
                 s_lpObsUs+=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(lp_end-lp_obs0).count());
                 if(++s_lpCnt>=60) {
@@ -5379,43 +5359,17 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                 if(frameTiming){ if(takeStadium)frameTiming->SetArena(takeStadium()); frameTiming->EndFrame(gx_now); }
                 {
                     static mscharged::runtime::FrameTimingCounters s_prev{};
-                    static mscharged::runtime::FrameTimingCounters s_fPrev{};
                     static AuroraGXFifoBreakdown s_prevFifo{};
-                    static mscharged::platform::NativeAIDeliveryStatus s_prevAiDeliv{};
-                    static mscharged::platform::NativeAIDeliveryStatus s_fPrevAiDeliv{};
                     static std::chrono::steady_clock::time_point s_winStart{};
-                    static std::chrono::steady_clock::time_point s_prevFrameT0{};
                     static bool s_hasPrev=false;
                     static std::uint64_t s_gameUs=0;
                     static std::uint32_t s_cnt=0;
                     if(logUpdTasks) logUpdTasks(false);
-                    const auto aiDelivNow=mscharged::platform::GetNativeAIDeliveryStatus();
-                    const auto aiClockNow=mscharged::platform::GetNativeAIClockStatus();
                     if(!s_hasPrev){
-                        s_prev=gx_now; s_fPrev=gx_now; s_prevFifo=fifo_now;
-                        s_prevAiDeliv=aiDelivNow; s_fPrevAiDeliv=aiDelivNow;
-                        s_winStart=gx_t0; s_prevFrameT0=gx_t0; s_hasPrev=true;
+                        s_prev=gx_now; s_prevFifo=fifo_now;
+                        s_winStart=gx_t0; s_hasPrev=true;
                     }
                     else {
-                        const double wallDtMs=std::chrono::duration<double,std::milli>(lp_end-s_prevFrameT0).count();
-                        s_prevFrameT0=lp_end;
-                        if(gx_game_us>25000 || wallDtMs>25.0 ||
-                           aiDelivNow.sdl_short_pulls!=s_fPrevAiDeliv.sdl_short_pulls) {
-                            using namespace mscharged::runtime;
-                            const auto fms=[&](unsigned p){ return double(gx_now.phases[p]-s_fPrev.phases[p])/1e6; };
-                            std::fprintf(stderr,
-                                "[gx-spike] frame=%u wall=%.2fms game=%.2fms (bot=%.2f aur=%.2f mem=%.2f pre=%.2f pace=%.2f menus=%.2f feed=%.2f pads=%.2f gap=%.2f) upd=%.2f send=%.2f priorW=%.2f parseW=%.2f doneW=%.2f retW=%.2f ren=%.2f sub=%.2f aud=%.2f aiShort=+%llu aiHeld=+%llu aiCoal=+%llu aiSkip=+%llu\n",
-                                frames, wallDtMs, double(gx_game_us)/1000.0,
-                                double(outerBotUs)/1000.0, double(outerAurUs)/1000.0, double(outerMemUs)/1000.0, double(outerPreUs)/1000.0,
-                                double(outerPaceUs)/1000.0, double(outerMenusUs)/1000.0, double(outerFeedUs)/1000.0, double(outerPadsUs)/1000.0, double(outerGapUs)/1000.0,
-                                fms(kPhaseUpdate), fms(kPhaseSend), fms(kPhasePriorWait), fms(kPhaseParseWait),
-                                fms(kPhaseDoneWait), fms(kPhaseRetraceWait), fms(kPhaseRender), fms(kPhaseSubmit), fms(kPhaseAudio),
-                                static_cast<unsigned long long>(aiDelivNow.sdl_short_pulls-s_fPrevAiDeliv.sdl_short_pulls),
-                                static_cast<unsigned long long>(aiDelivNow.held_boundaries-s_fPrevAiDeliv.held_boundaries),
-                                static_cast<unsigned long long>(aiDelivNow.coalesced_causes-s_fPrevAiDeliv.coalesced_causes),
-                                static_cast<unsigned long long>(aiDelivNow.skipped_cells-s_fPrevAiDeliv.skipped_cells));
-                        }
-                        s_fPrev=gx_now; s_fPrevAiDeliv=aiDelivNow;
                         s_gameUs+=gx_game_us;
                         if(++s_cnt>=60){
                             const auto winNow=std::chrono::steady_clock::now();
@@ -5436,21 +5390,6 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                                 static_cast<unsigned long long>(gx_now.fifo_bytes/1024u),
                                 static_cast<unsigned long long>(gx_now.presents-s_prev.presents),
                                 gx_now.retraces-s_prev.retraces);
-                            const auto aiObsNow=mscharged::platform::GetNativeAIObservationStatus();
-                            std::fprintf(stderr,
-                                "[ai-perf] short=+%llu(%lluB) held=+%llu(max=%.2fms) coal=+%llu skip=+%llu late=+%llu/%llu/%llu maxSvcGap=%.2fms maxCbGap=%.2fms maxLat=%.2fms\n",
-                                static_cast<unsigned long long>(aiDelivNow.sdl_short_pulls-s_prevAiDeliv.sdl_short_pulls),
-                                static_cast<unsigned long long>(aiDelivNow.sdl_short_input_bytes-s_prevAiDeliv.sdl_short_input_bytes),
-                                static_cast<unsigned long long>(aiDelivNow.held_boundaries-s_prevAiDeliv.held_boundaries),
-                                double(aiDelivNow.maximum_hold_ns)/1e6,
-                                static_cast<unsigned long long>(aiDelivNow.coalesced_causes-s_prevAiDeliv.coalesced_causes),
-                                static_cast<unsigned long long>(aiDelivNow.skipped_cells-s_prevAiDeliv.skipped_cells),
-                                static_cast<unsigned long long>(aiDelivNow.callbacks_after_one_block-s_prevAiDeliv.callbacks_after_one_block),
-                                static_cast<unsigned long long>(aiDelivNow.callbacks_after_two_blocks-s_prevAiDeliv.callbacks_after_two_blocks),
-                                static_cast<unsigned long long>(aiDelivNow.callbacks_after_four_blocks-s_prevAiDeliv.callbacks_after_four_blocks),
-                                double(aiClockNow.maximum_service_gap_ns)/1e6,
-                                double(aiObsNow.maximum_callback_start_gap_ns)/1e6,
-                                double(aiDelivNow.maximum_dispatch_latency_ns)/1e6);
                             std::fprintf(stderr,
                                 "[gx-cores] game=[%llu,%llu,%llu] fifo=[%llu,%llu,%llu] ren=[%llu,%llu,%llu]\n",
                                 static_cast<unsigned long long>(gx_now.cores.game[0]-s_prev.cores.game[0]),
@@ -5479,7 +5418,7 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                                 fms(fifo_now.xfNs, s_prevFifo.xfNs),
                                 nonCopyBpMs);
                             if(logUpdTasks) logUpdTasks(true);
-                            s_prev=gx_now; s_prevFifo=fifo_now; s_prevAiDeliv=aiDelivNow; s_winStart=winNow; s_gameUs=0; s_cnt=0;
+                            s_prev=gx_now; s_prevFifo=fifo_now; s_winStart=winNow; s_gameUs=0; s_cnt=0;
                         }
                     }
                 }

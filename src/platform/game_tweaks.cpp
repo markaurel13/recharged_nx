@@ -7,7 +7,6 @@
 #if !defined(MSCHARGED_NATIVE) || !defined(MSCHARGED_GAME_MODULE) || !defined(MSCHARGED_TWEAKS)
 #error Game tweaks belong to the isolated original game module built with MSCHARGED_TWEAKS
 #endif
-#include "Game/AsyncLoading.h"
 #include "mscharged_tweaks.h"
 #include "NL/nlLocalization.h"
 #include "NL/nlTask.h"
@@ -340,8 +339,6 @@ __attribute__((visibility("default"))) int charged_take_stadium(void)
 }
 
 static std::thread::id sLogOwnerThread{};
-static std::uint64_t sPumpRan = 0;
-static std::uint64_t sPumpMasked = 0;
 
 extern "C" std::uint16_t ChargedOSAudioDSPRead(std::uint32_t reg);
 
@@ -351,10 +348,7 @@ extern "C" __attribute__((visibility("default"))) void charged_pump_audio(void)
     if (sLogOwnerThread == std::thread::id{} || std::this_thread::get_id() != sLogOwnerThread) return;
     if (!mscharged::platform::NativeInterruptsEnabled() ||
         mscharged::platform::NativeInterruptDispatchActive())
-    {
-        ++sPumpMasked;
         return;
-    }
     static bool s_pumping = false;
     if (s_pumping) return;
     static std::chrono::steady_clock::time_point s_last{};
@@ -364,7 +358,6 @@ extern "C" __attribute__((visibility("default"))) void charged_pump_audio(void)
         return;
     s_last = now;
     s_pumping = true;
-    ++sPumpRan;
     mscharged::platform::ServiceNativeAlarms();
     mscharged::platform::ServiceNativeInterruptController();
     if (mscharged::platform::ServiceNativeAI())
@@ -386,7 +379,7 @@ extern "C" __attribute__((visibility("default"))) void charged_pump_audio(void)
 extern "C" __attribute__((visibility("default"))) void charged_log_upd_tasks(bool printNow)
 {
     if (sLogOwnerThread == std::thread::id{}) sLogOwnerThread = std::this_thread::get_id();
-    struct TaskProfSlot { const char* name = nullptr; double sumMs = 0.0; double maxMs = 0.0; };
+    struct TaskProfSlot { const char* name = nullptr; double sumMs = 0.0; };
     static TaskProfSlot s_slots[32]{};
     static unsigned s_frames = 0;
 
@@ -403,48 +396,21 @@ extern "C" __attribute__((visibility("default"))) void charged_log_upd_tasks(boo
                     const char* name = t->GetName();
                     if (name)
                     {
-                        const double ms = double(t->mExecutionTime);
-                        const bool isEndFrame = std::strcmp(name, "End Frame") == 0;
-                        if ((!isEndFrame && ms > 12.0) || (isEndFrame && ms > 22.0))
-                        {
-                            if (std::strcmp(name, "Loading Task") == 0 && AsyncLoadingManager::Instance())
-                            {
-                                auto* lm = AsyncLoadingManager::Instance();
-                                std::fprintf(stderr, "[task-spike] %s=%.2fms state=0x%X seq=%u comment=%s (pump=%llu masked=%llu)\n",
-                                             name, ms, tm->mCurrentState, lm->mSequenceState,
-                                             lm->mLoadingComment ? lm->mLoadingComment : "(null)",
-                                             static_cast<unsigned long long>(sPumpRan),
-                                             static_cast<unsigned long long>(sPumpMasked));
-                            }
-                            else
-                            {
-                                std::fprintf(stderr, "[task-spike] %s=%.2fms state=0x%X\n", name, ms, tm->mCurrentState);
-                            }
-                        }
                         for (auto& slot : s_slots)
                         {
-                            if (!slot.name) { slot.name = name; slot.sumMs += ms; slot.maxMs = ms; break; }
-                            if (slot.name == name || std::strcmp(slot.name, name) == 0)
-                            {
-                                slot.sumMs += ms;
-                                if (ms > slot.maxMs) slot.maxMs = ms;
-                                break;
-                            }
+                            if (!slot.name) { slot.name = name; slot.sumMs += double(t->mExecutionTime); break; }
+                            if (slot.name == name || std::strcmp(slot.name, name) == 0) { slot.sumMs += double(t->mExecutionTime); break; }
                         }
                     }
                 }
                 t = t->m_next;
             } while (t && t != first);
-            sPumpRan = 0;
-            sPumpMasked = 0;
         }
         ++s_frames;
         return;
     }
 
     const double d = s_frames > 0 ? double(s_frames) : 1.0;
-    const char* worstName = nullptr;
-    double worstMax = 0.0;
     std::fprintf(stderr, "[upd-tasks]");
     for (auto& slot : s_slots)
     {
@@ -452,16 +418,9 @@ extern "C" __attribute__((visibility("default"))) void charged_log_upd_tasks(boo
         {
             const double avg = slot.sumMs / d;
             if (avg >= 0.01) std::fprintf(stderr, " %s=%.2f", slot.name, avg);
-            if (std::strcmp(slot.name, "End Frame") != 0 && slot.maxMs > worstMax)
-            {
-                worstMax = slot.maxMs;
-                worstName = slot.name;
-            }
             slot.sumMs = 0.0;
-            slot.maxMs = 0.0;
         }
     }
-    if (worstName && worstMax >= 1.0) std::fprintf(stderr, " | max=%s:%.2f", worstName, worstMax);
     std::fprintf(stderr, "\n");
     s_frames = 0;
 }

@@ -775,27 +775,6 @@ WGPUStatus wgpuSurfacePresent(WGPUSurface surface) {
     g_dkPerf.presUs += static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
     surf->acquiredSlot = -1;
-    static uint64_t s_pAcq = 0, s_pSub = 0, s_pWbuf = 0, s_pWtex = 0, s_pPres = 0, s_pWait = 0;
-    static std::chrono::steady_clock::time_point s_prevT1 = t1;
-    const double dtMs = std::chrono::duration<double, std::milli>(t1 - s_prevT1).count();
-    s_prevT1 = t1;
-    if (dtMs > 25.0) {
-        std::fprintf(stderr,
-                     "[dk-spike] dt=%.2fms acq=%.2f sub=%.2f wbuf=%.2f wtex=%.2f pres=%.2f wait=%.2f\n",
-                     dtMs,
-                     double(g_dkPerf.acqUs - s_pAcq) / 1000.0,
-                     double(g_dkPerf.subUs - s_pSub) / 1000.0,
-                     double(g_dkPerf.wbufUs - s_pWbuf) / 1000.0,
-                     double(g_dkPerf.wtexUs - s_pWtex) / 1000.0,
-                     double(g_dkPerf.presUs - s_pPres) / 1000.0,
-                     double(g_dkPerf.waitUs - s_pWait) / 1000.0);
-    }
-    s_pAcq = g_dkPerf.acqUs;
-    s_pSub = g_dkPerf.subUs;
-    s_pWbuf = g_dkPerf.wbufUs;
-    s_pWtex = g_dkPerf.wtexUs;
-    s_pPres = g_dkPerf.presUs;
-    s_pWait = g_dkPerf.waitUs;
     if (++g_dkPerf.frames >= 120) {
         const double totalMs = std::chrono::duration<double, std::milli>(t1 - g_dkPerf.winStart).count();
         const double fps = totalMs > 0.0 ? (double(g_dkPerf.frames) * 1000.0) / totalMs : 0.0;
@@ -813,7 +792,6 @@ WGPUStatus wgpuSurfacePresent(WGPUSurface surface) {
                      fps, frameAvg, acq, sub, wbuf, wtex, pres, wait, other);
         g_dkPerf = DkPerfAccum{};
         g_dkPerf.winStart = t1;
-        s_pAcq = s_pSub = s_pWbuf = s_pWtex = s_pPres = s_pWait = 0;
     }
     return WGPUStatus_Success;
 }
