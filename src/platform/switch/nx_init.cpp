@@ -466,41 +466,22 @@ extern "C" void userAppExit(void)
 
 // Threads that ask for no stack size get 8 MiB: Tint's resolver recurses
 // deeply, and libnx's default is far smaller (linked with --wrap=pthread_create).
-extern "C" void __real_padUpdate(PadState* pad);
-extern "C" void __wrap_padUpdate(PadState* pad)
+// Ignore attached handheld Joy-Cons while at least one external controller
+// (No1..No8) is connected, matching standard Nintendo Switch behavior.
+extern "C" std::size_t __real_hidGetNpadStatesHandheld(HidNpadIdType id, HidNpadHandheldState* states,
+    std::size_t count);
+extern "C" std::size_t __wrap_hidGetNpadStatesHandheld(HidNpadIdType id, HidNpadHandheldState* states,
+    std::size_t count)
 {
-    if (!pad) return;
-    u32 styles[4] = {};
-    bool hasExternal = false;
     for (int i = 0; i < 8; ++i)
     {
-        const u32 s = hidGetNpadStyleSet(static_cast<HidNpadIdType>(HidNpadIdType_No1 + i));
-        if (i < 4) styles[i] = s;
-        if (s != 0) hasExternal = true;
-    }
-    const bool savedReadHandheld = pad->read_handheld;
-    if (hasExternal) pad->read_handheld = false;
-    __real_padUpdate(pad);
-    {
-        static bool loggedOnce = false;
-        static u64 lastBtnLogTick = 0;
-        const u64 now = armGetSystemTick();
-        const bool btnPressed = (pad->buttons_cur != 0) && (now - lastBtnLogTick > armGetSystemTickFreq());
-        if (!loggedOnce || btnPressed)
+        if (hidGetNpadStyleSet(static_cast<HidNpadIdType>(HidNpadIdType_No1 + i)) != 0)
         {
-            loggedOnce = true;
-            if (pad->buttons_cur != 0) lastBtnLogTick = now;
-            std::fprintf(stderr,
-                "[switch-pad] pad=%p mask=0x%02x savedHH=%d hasExt=%d activeMask=0x%02x activeHH=%d "
-                "hhStyle=0x%x no1..4=(0x%x,0x%x,0x%x,0x%x) btns=0x%llx\n",
-                static_cast<const void*>(pad), pad->id_mask, savedReadHandheld ? 1 : 0,
-                hasExternal ? 1 : 0, pad->active_id_mask, pad->active_handheld ? 1 : 0,
-                hidGetNpadStyleSet(HidNpadIdType_Handheld),
-                styles[0], styles[1], styles[2], styles[3],
-                static_cast<unsigned long long>(pad->buttons_cur));
+            if (states != nullptr && count > 0) states[0] = {};
+            return 0;
         }
     }
-    pad->read_handheld = savedReadHandheld;
+    return __real_hidGetNpadStatesHandheld(id, states, count);
 }
 
 extern "C" int __real_pthread_create(pthread_t* thread, const pthread_attr_t* attr, void* (*start)(void*),
