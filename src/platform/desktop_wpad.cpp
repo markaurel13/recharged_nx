@@ -6,7 +6,9 @@
 #include <revolution/wpad/WPAD.h>
 #include <SDL3/SDL.h>
 #if defined(__SWITCH__)
+extern "C" {
 #include <switch/services/hid.h>
+}
 #endif
 
 #include <algorithm>
