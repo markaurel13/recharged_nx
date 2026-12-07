@@ -20,7 +20,7 @@ index c054003..190cd9e 100644
          int updatePeriod = cameraType == eCameraType_Gameplay ? 2 : 1;
 +#if defined(MSCHARGED_TWEAKS)
 +        if (mscharged_tweak_performance_mode() && g_pGame != nullptr)
-+            updatePeriod = cameraType == eCameraType_Gameplay ? 5 : 3;
++            updatePeriod = cameraType == eCameraType_Gameplay ? 4 : 2;
 +#endif
          ImpostorManager::GetInstance()->SetUpdatePeriod(updatePeriod);
      }
@@ -48,8 +48,8 @@ index c7f958c..4b72392 100644
 +#if defined(MSCHARGED_TWEAKS)
 +        if (mscharged_tweak_performance_mode())
 +        {
-+            rowSpacing *= 1.65f;
-+            memberSpacing *= 1.75f;
++            rowSpacing *= 1.42f;
++            memberSpacing *= 1.48f;
 +        }
 +#endif
          sNumGeneratedCrowdPoints += object->PlacePoints(&callback,
@@ -74,11 +74,11 @@ index 50cf6da..f07369e 100644
 -    // pose blenders of each excitement change are freed as in the original.
 -    // The front end switches the impostors on again for its characters.
 +    // Optimized crowd in Performance Mode: keep impostors enabled with slightly
-+    // larger billboards to compensate for sparser seating (~35% density) and
++    // larger billboards to compensate for sparser seating (~47% density) and
 +    // reduced sprite capture rate.
      if (mscharged_tweak_performance_mode())
 -        ImpostorManager::GetInstance()->SetEnabled(false);
-+        ImpostorManager::GetInstance()->SetImpostorSizeScale(1.18f);
++        ImpostorManager::GetInstance()->SetImpostorSizeScale(1.15f);
  #endif
  }
  
