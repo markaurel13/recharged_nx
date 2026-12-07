@@ -130,4 +130,3 @@
 0134-switch-the-desktop-picture-while-the-game-runs.patch
 0135-unselected-tev-swap-entries-stay-out-of-pipeline-keys.patch
 0136-time-gx-fifo-subphases.patch
-0137-cache-gx-pipelines-and-bind-groups.patch

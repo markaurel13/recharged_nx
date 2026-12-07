@@ -8,3 +8,4 @@
 0008-optimize-fifo-storage-dedup.patch
 0009-optimize-fifo-coplanar-and-padding.patch
 0010-optimize-ostime-call-once.patch
+0011-cache-gx-pipelines-and-bind-groups.patch

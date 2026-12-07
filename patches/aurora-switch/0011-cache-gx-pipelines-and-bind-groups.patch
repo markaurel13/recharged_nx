@@ -1,27 +1,13 @@
 From: mscharged-port
-Subject: Cache GX PipelineRef and GXBindGroups on FIFO processor
-
-Adds small direct-mapped caches on Core 1 for resolved PipelineRef
-(keyed by PipelineConfig + targetLayoutKey) and GXBindGroups (keyed
-by bindGeneration + active textureView/sampler pointers), avoiding
-repeated hashing, mutex acquisition, and 16-entry descriptor setup
-when materials alternate within a frame.
+Subject: Cache GX PipelineRef and GXBindGroups on Core 1 FIFO processor
 
 diff --git a/lib/gx/command_processor.cpp b/lib/gx/command_processor.cpp
-index ff53c41..fbe7153 100644
+index 04b80c7..d6fc628 100644
 --- a/lib/gx/command_processor.cpp
 +++ b/lib/gx/command_processor.cpp
-@@ -19,6 +19,7 @@
- #include <absl/container/flat_hash_map.h>
- 
- #include <algorithm>
-+#include <array>
- #include <bit>
- #include <cstring>
- #include <cmath>
-@@ -208,6 +209,46 @@ struct IndexList {
- absl::flat_hash_map<u32, IndexList> sIndexLists;
+@@ -213,6 +213,46 @@ std::array<IndexList, kIndexListCacheSize> sIndexLists{};
  uint32_t sIndexListsFrame = UINT32_MAX;
+ uint64_t sIndexListEpoch = 1;
  
 +struct PipelineRefCacheEntry {
 +  PipelineConfig config{};
@@ -63,10 +49,10 @@ index ff53c41..fbe7153 100644
 +  return ref;
 +}
 +
- FogRangeLutKey fog_range_lut_key() noexcept {
-   const auto& state = g_gxState.fog;
-   const f32 logicalWidth = std::max(g_gxState.logicalViewport.width, 1.f);
-@@ -639,7 +680,7 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Rang
+ // Deduplicate repeated GXSetArray storage uploads within the same frame when
+ // no CP_CMD_INVAL_VTX occurred in between.
+ struct FrameStorageEntry {
+@@ -675,7 +715,7 @@ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Rang
      const auto prevSampledTextures = cache.shaderInfo.sampledTextures;
      const auto prevSampledIndTextures = cache.shaderInfo.sampledIndTextures;
      populate_pipeline_config(cache.config, prim, fmt, &cache.shaderInfo);
@@ -76,10 +62,10 @@ index ff53c41..fbe7153 100644
      cache.fmt = fmt;
      cache.lineMode = lineMode;
 diff --git a/lib/gx/gx.cpp b/lib/gx/gx.cpp
-index 1a07adf..5524489 100644
+index d488eff..6037783 100644
 --- a/lib/gx/gx.cpp
 +++ b/lib/gx/gx.cpp
-@@ -632,6 +632,17 @@ u32 draw_flags(const GXState& state) noexcept {
+@@ -633,6 +633,17 @@ u32 draw_flags(const GXState& state) noexcept {
    return flags;
  }
  
@@ -97,7 +83,7 @@ index 1a07adf..5524489 100644
  GXBindGroups build_bind_groups(const ShaderInfo& info) noexcept {
    ZoneScoped;
  
-@@ -640,17 +651,53 @@ GXBindGroups build_bind_groups(const ShaderInfo& info) noexcept {
+@@ -641,17 +652,53 @@ GXBindGroups build_bind_groups(const ShaderInfo& info) noexcept {
      return {};
    }
  
@@ -155,7 +141,7 @@ index 1a07adf..5524489 100644
      } else {
        textureEntry.textureView = sEmptyTextureView.Get();
        samplerEntry.sampler = sEmptySampler.Get();
-@@ -662,9 +709,19 @@ GXBindGroups build_bind_groups(const ShaderInfo& info) noexcept {
+@@ -663,9 +710,19 @@ GXBindGroups build_bind_groups(const ShaderInfo& info) noexcept {
        .entryCount = textureEntries.size(),
        .entries = textureEntries.data(),
    };
@@ -176,7 +162,7 @@ index 1a07adf..5524489 100644
  }
  
  void initialize() noexcept {
-@@ -764,6 +821,7 @@ void shutdown() noexcept {
+@@ -765,6 +822,7 @@ void shutdown() noexcept {
    }
    g_gxState.loadedTextures.fill({});
    g_gxState.loadedTluts.fill({});
