@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -25,8 +26,27 @@ void EnsureDefaultSwitchConfig()
 {
     const char* base = SDL_GetBasePath();
     if (!base) return;
-    auto config = mscharged::LoadConfig(mscharged::DefaultConfigPath(mscharged::PathFromUtf8(base)), true);
-    if (!config.exists) mscharged::SaveConfig(config, config.settings);
+    const auto path = mscharged::DefaultConfigPath(mscharged::PathFromUtf8(base));
+    std::error_code error;
+    if (std::filesystem::exists(path, error)) return;
+    auto temporary = path;
+    temporary += ".tmp";
+    {
+        std::ofstream output(temporary, std::ios::binary);
+        output << "[display]\n"
+               << "vsync = true\n"
+               << "frame_rate = 60\n"
+               << "performance_mode = true\n"
+               << "antialiasing = off\n";
+        output.close();
+        if (!output)
+        {
+            std::filesystem::remove(temporary, error);
+            return;
+        }
+    }
+    std::filesystem::rename(temporary, path, error);
+    if (error) std::filesystem::remove(temporary, error);
 }
 
 std::filesystem::path FindGameFolderDisc()
