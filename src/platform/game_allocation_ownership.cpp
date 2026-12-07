@@ -2,6 +2,7 @@
 #include "platform/host_metadata.h"
 #include "NL/MemAlloc.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -355,6 +356,39 @@ struct Registry
         for (auto& slot : record_cache) slot.valid = false;
         InvalidateArrayResolveCache();
     }
+    struct FramePoolEntry
+    {
+        std::uintptr_t address;
+        std::size_t bytes;
+        std::uint64_t incarnation;
+        std::size_t published_bytes;
+    };
+    struct FrameArrayBound
+    {
+        std::uintptr_t address;
+        std::size_t bytes;
+        std::uintptr_t logical_base;
+        std::size_t logical_bytes;
+        std::uint64_t logical_tag;
+    };
+    struct FramePoolHalf
+    {
+        std::uintptr_t base = 0;
+        std::uintptr_t end = 0;
+        std::size_t size = 0;
+        GameAllocationSpan parent_allocation{};
+        std::vector<FramePoolEntry, HostMetadataAllocator<FramePoolEntry>> entries;
+        std::vector<FrameArrayBound, HostMetadataAllocator<FrameArrayBound>> array_bounds;
+        std::size_t last_publish_hint = 0;
+        std::size_t last_resolve_hint = 0;
+    };
+    struct FramePoolState
+    {
+        std::atomic<bool> active{false};
+        std::uintptr_t min_addr = ~std::uintptr_t{0};
+        std::uintptr_t max_addr = 0;
+        FramePoolHalf halves[2][2]{};
+    } frame_pools;
 };
 Registry& State()
 {
@@ -421,6 +455,40 @@ void EraseBackingRange(Registry& state, std::uintptr_t address, unsigned long by
     records.erase(first, last);
     state.InvalidateRecordCache();
     state.heap_owners.erase(state.heap_owners.lower_bound(address), state.heap_owners.lower_bound(address + bytes));
+    if (state.frame_pools.active.load(std::memory_order_relaxed))
+    {
+        bool any = false;
+        std::uintptr_t minAddr = ~std::uintptr_t{0};
+        std::uintptr_t maxAddr = 0;
+        for (int h = 0; h < 2; ++h)
+        {
+            for (int p = 0; p < 2; ++p)
+            {
+                auto& hp = state.frame_pools.halves[h][p];
+                if (!hp.size) continue;
+                if (Overlaps(address, bytes, hp.base, hp.size))
+                {
+                    hp.base = 0;
+                    hp.end = 0;
+                    hp.size = 0;
+                    hp.parent_allocation = {};
+                    decltype(hp.entries){}.swap(hp.entries);
+                    decltype(hp.array_bounds){}.swap(hp.array_bounds);
+                    hp.last_publish_hint = 0;
+                    hp.last_resolve_hint = 0;
+                }
+                else
+                {
+                    any = true;
+                    if (hp.base < minAddr) minAddr = hp.base;
+                    if (hp.end > maxAddr) maxAddr = hp.end;
+                }
+            }
+        }
+        state.frame_pools.min_addr = minAddr;
+        state.frame_pools.max_addr = maxAddr;
+        state.frame_pools.active.store(any, std::memory_order_release);
+    }
 }
 bool Contains(std::uintptr_t base, std::size_t bytes, std::uintptr_t address, std::size_t count)
 {
@@ -1677,11 +1745,180 @@ void GameGraphicsRetirementReservation::CommitRewind(const void* pointer, std::s
 {
     RetireGraphicsRange(pending_, pointer, bytes, true);
 }
+namespace
+{
+Registry::FramePoolHalf* FindFramePoolHalf(Registry& state, std::uintptr_t address) noexcept
+{
+    if (!state.frame_pools.active.load(std::memory_order_acquire)) return nullptr;
+    if (address < state.frame_pools.min_addr || address >= state.frame_pools.max_addr) return nullptr;
+    for (int h = 0; h < 2; ++h)
+    {
+        for (int p = 0; p < 2; ++p)
+        {
+            auto& hp = state.frame_pools.halves[h][p];
+            if (hp.size && address >= hp.base && address < hp.end)
+                return &hp;
+        }
+    }
+    return nullptr;
+}
+Registry::FramePoolEntry* FindFrameEntry(Registry::FramePoolHalf& hp, std::uintptr_t address, std::size_t& hint) noexcept
+{
+    if (hp.entries.empty()) return nullptr;
+    if (hint < hp.entries.size())
+    {
+        auto& h = hp.entries[hint];
+        if (Contains(h.address, h.bytes, address, 1)) return &h;
+    }
+    auto& back = hp.entries.back();
+    if (Contains(back.address, back.bytes, address, 1))
+    {
+        hint = hp.entries.size() - 1;
+        return &back;
+    }
+    auto it = std::upper_bound(hp.entries.begin(), hp.entries.end(), address,
+        [](std::uintptr_t addr, const Registry::FramePoolEntry& e) { return addr < e.address; });
+    if (it == hp.entries.begin()) return nullptr;
+    --it;
+    if (!Contains(it->address, it->bytes, address, 1)) return nullptr;
+    hint = static_cast<std::size_t>(it - hp.entries.begin());
+    return &(*it);
+}
+bool NativeIsLittleEndian() noexcept
+{
+    const std::uint16_t nativeOne = 1;
+    unsigned char nativeBytes[sizeof(nativeOne)];
+    std::memcpy(nativeBytes, &nativeOne, sizeof(nativeBytes));
+    return nativeBytes[0] == 1;
+}
+}
+void RegisterGameGraphicsFramePool(int pool, const void* frame0Base, const void* frame1Base, std::size_t bytes)
+{
+    if (pool < 0 || pool > 1 || !frame0Base || !frame1Base || !bytes)
+        throw std::invalid_argument("Invalid GL frame pool registration");
+    const std::uintptr_t addrs[2] = {
+        reinterpret_cast<std::uintptr_t>(frame0Base),
+        reinterpret_cast<std::uintptr_t>(frame1Base)
+    };
+    auto& state = State();
+    std::lock_guard lock(state.mutex);
+    for (int h = 0; h < 2; ++h)
+    {
+        auto owner = Containing(state, addrs[h], bytes);
+        if (owner == state.records.end())
+            throw std::invalid_argument("GL frame pool has no real allocation owner");
+        ValidateMemoryExtent(owner->second, addrs[h], bytes);
+        auto& hp = state.frame_pools.halves[h][pool];
+        hp.base = addrs[h];
+        hp.end = addrs[h] + bytes;
+        hp.size = bytes;
+        hp.parent_allocation = Describe(owner);
+        hp.entries.clear();
+        hp.entries.reserve(2048);
+        hp.array_bounds.clear();
+        hp.last_publish_hint = 0;
+        hp.last_resolve_hint = 0;
+    }
+    std::uintptr_t minAddr = ~std::uintptr_t{0};
+    std::uintptr_t maxAddr = 0;
+    for (int h = 0; h < 2; ++h)
+    {
+        for (int p = 0; p < 2; ++p)
+        {
+            const auto& hp = state.frame_pools.halves[h][p];
+            if (!hp.size) continue;
+            if (hp.base < minAddr) minAddr = hp.base;
+            if (hp.end > maxAddr) maxAddr = hp.end;
+        }
+    }
+    state.frame_pools.min_addr = minAddr;
+    state.frame_pools.max_addr = maxAddr;
+    state.frame_pools.active.store(true, std::memory_order_release);
+}
+void UnregisterGameGraphicsFramePools() noexcept
+{
+    auto& state = State();
+    std::lock_guard lock(state.mutex);
+    state.frame_pools.active.store(false, std::memory_order_release);
+    state.frame_pools.min_addr = ~std::uintptr_t{0};
+    state.frame_pools.max_addr = 0;
+    for (int h = 0; h < 2; ++h)
+    {
+        for (int p = 0; p < 2; ++p)
+        {
+            auto& hp = state.frame_pools.halves[h][p];
+            hp.base = 0;
+            hp.end = 0;
+            hp.size = 0;
+            hp.parent_allocation = {};
+            decltype(hp.entries){}.swap(hp.entries);
+            decltype(hp.array_bounds){}.swap(hp.array_bounds);
+            hp.last_publish_hint = 0;
+            hp.last_resolve_hint = 0;
+        }
+    }
+}
+void CommitGameGraphicsFrameAlloc(int pool, const void* pointer, std::size_t bytes)
+{
+    if (!bytes || !pointer) return;
+    auto& state = State();
+    const auto address = reinterpret_cast<std::uintptr_t>(pointer);
+    if (pool >= 0 && pool <= 1 && state.frame_pools.active.load(std::memory_order_acquire))
+    {
+        for (int h = 0; h < 2; ++h)
+        {
+            auto& hp = state.frame_pools.halves[h][pool];
+            if (hp.size && Contains(hp.base, hp.size, address, bytes))
+            {
+                const std::uint64_t incarnation = state.next_graphics_incarnation.fetch_add(1, std::memory_order_relaxed);
+                if (!incarnation) throw std::overflow_error("Graphics storage incarnation exhausted");
+                if (hp.entries.empty() || address >= hp.entries.back().address + hp.entries.back().bytes)
+                {
+                    hp.entries.push_back(Registry::FramePoolEntry{address, bytes, incarnation, 0});
+                    return;
+                }
+                auto it = std::lower_bound(hp.entries.begin(), hp.entries.end(), address,
+                    [](const Registry::FramePoolEntry& e, std::uintptr_t addr) { return e.address < addr; });
+                if (it != hp.entries.begin())
+                {
+                    auto prev = std::prev(it);
+                    if (Overlaps(prev->address, prev->bytes, address, bytes))
+                        throw std::invalid_argument("Graphics suballocation overlaps live source storage");
+                }
+                if (it != hp.entries.end() && Overlaps(it->address, it->bytes, address, bytes))
+                    throw std::invalid_argument("Graphics suballocation overlaps live source storage");
+                hp.entries.insert(it, Registry::FramePoolEntry{address, bytes, incarnation, 0});
+                return;
+            }
+        }
+    }
+    GameGraphicsStorageReservation fallback(bytes);
+    fallback.Commit(const_cast<void*>(pointer));
+}
+void ResetGameGraphicsFramePool(int half, int pool) noexcept
+{
+    if (half < 0 || half > 1 || pool < 0 || pool > 1) return;
+    auto& state = State();
+    if (!state.frame_pools.active.load(std::memory_order_acquire)) return;
+    auto& hp = state.frame_pools.halves[half][pool];
+    hp.entries.clear();
+    if (!hp.array_bounds.empty()) hp.array_bounds.clear();
+    hp.last_publish_hint = 0;
+    hp.last_resolve_hint = 0;
+}
 bool FindGameGraphicsStorage(const void* pointer, std::size_t bytes, GameGraphicsStorageSpan& result)
 {
     if (!bytes) return false;
-    auto& state = State(); std::lock_guard lock(state.mutex);
+    auto& state = State();
     const auto address = reinterpret_cast<std::uintptr_t>(pointer);
+    if (auto* hp = FindFramePoolHalf(state, address))
+    {
+        auto* entry = FindFrameEntry(*hp, address, hp->last_resolve_hint);
+        if (!entry || !Contains(entry->address, entry->bytes, address, bytes)) return false;
+        result = {reinterpret_cast<const void*>(entry->address), entry->bytes, hp->parent_allocation, entry->incarnation};
+        return true;
+    }
+    std::lock_guard lock(state.mutex);
     auto owner = Containing(state, address, bytes);
     if (owner == state.records.end()) return false;
     auto graphics = ContainingGraphics(owner->second, address, bytes);
@@ -1696,7 +1933,16 @@ void PublishGameGraphicsNativeBytes(const void* base, const void* writtenEnd)
     if (end < address) throw std::invalid_argument("Native graphics writer cursor precedes its source base");
     const auto count = end - address;
     if (!count) return;
-    auto& state = State(); std::lock_guard lock(state.mutex);
+    auto& state = State();
+    if (auto* hp = FindFramePoolHalf(state, address))
+    {
+        auto* entry = FindFrameEntry(*hp, address, hp->last_publish_hint);
+        if (!entry || entry->address != address || count > entry->bytes)
+            throw std::invalid_argument("Native stream exceeds its exact source suballocation");
+        entry->published_bytes = count;
+        return;
+    }
+    std::lock_guard lock(state.mutex);
     auto owner = Containing(state, address, count);
     if (owner == state.records.end()) throw std::invalid_argument("Native stream has no real allocation backing");
     ValidateMemoryExtent(owner->second,address,count);
@@ -1745,7 +1991,28 @@ void RegisterGameGraphicsArray(const void* pointer, std::size_t bytes)
 {
     if (!bytes) return;
     const auto address = reinterpret_cast<std::uintptr_t>(pointer);
-    auto& state = State(); std::lock_guard lock(state.mutex);
+    auto& state = State();
+    if (auto* hp = FindFramePoolHalf(state, address))
+    {
+        auto* entry = FindFrameEntry(*hp, address, hp->last_resolve_hint);
+        if (!entry || !Contains(entry->address, entry->bytes, address, bytes))
+            throw std::invalid_argument("Vertex stream has no exact source graphics storage");
+        if (!entry->published_bytes || !Contains(entry->address, entry->published_bytes, address, bytes))
+            throw std::invalid_argument("Vertex stream leaves its completed original payload");
+        for (auto& bound : hp->array_bounds)
+        {
+            if (bound.address == address && bound.logical_base == entry->address
+                && bound.logical_bytes == entry->published_bytes && bound.logical_tag == entry->incarnation)
+            {
+                if (bound.bytes < bytes) bound.bytes = bytes;
+                return;
+            }
+        }
+        hp->array_bounds.push_back(Registry::FrameArrayBound{
+            address, bytes, entry->address, entry->published_bytes, entry->incarnation});
+        return;
+    }
+    std::lock_guard lock(state.mutex);
     auto owner = Containing(state, address, bytes);
     if (owner == state.records.end()) throw std::invalid_argument("Vertex stream has no real allocation owner");
     ValidateMemoryExtent(owner->second, address, bytes);
@@ -1790,6 +2057,37 @@ GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer)
 {
     const auto address = reinterpret_cast<std::uintptr_t>(pointer);
     auto& state = State();
+    if (auto* hp = FindFramePoolHalf(state, address))
+    {
+        auto* entry = FindFrameEntry(*hp, address, hp->last_resolve_hint);
+        if (!entry)
+            throw std::invalid_argument("GX array has no exact source suballocation");
+        if (!entry->published_bytes)
+            throw std::invalid_argument("GX array producer has not completed");
+        if (address >= entry->address + entry->published_bytes)
+            throw std::invalid_argument("GX array bytes have no completed explicit domain");
+        std::size_t bytes = entry->published_bytes - (address - entry->address);
+        if (!hp->array_bounds.empty())
+        {
+            std::size_t arrayBytes = 0;
+            for (const auto& bound : hp->array_bounds)
+            {
+                if (Contains(bound.address, bound.bytes, address, 1)
+                    && bound.logical_base == entry->address
+                    && bound.logical_bytes == entry->published_bytes
+                    && bound.logical_tag == entry->incarnation)
+                {
+                    const auto remaining = bound.bytes - (address - bound.address);
+                    if (remaining > arrayBytes) arrayBytes = remaining;
+                }
+            }
+            if (arrayBytes && arrayBytes < bytes) bytes = arrayBytes;
+        }
+        const bool little = NativeIsLittleEndian();
+        return GameGraphicsArraySpan{
+            pointer, bytes, little,
+            {reinterpret_cast<const void*>(entry->address), entry->bytes, hp->parent_allocation, entry->incarnation}};
+    }
     struct LocalArraySlot
     {
         std::uintptr_t address = 0;

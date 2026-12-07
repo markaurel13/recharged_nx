@@ -1,0 +1,112 @@
+From: mscharged-port Switch optimization
+Subject: [PATCH] Use lock-free flat frame pool tracking for glplatFrameAlloc
+
+---
+ src/NL/glx/glxMemory.cpp | 56 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 56 insertions(+)
+
+diff --git a/src/NL/glx/glxMemory.cpp b/src/NL/glx/glxMemory.cpp
+index 234ae9e..b8c1d42 100644
+--- a/src/NL/glx/glxMemory.cpp
++++ b/src/NL/glx/glxMemory.cpp
+@@ -120,6 +120,9 @@ static unsigned long FrameStride(unsigned long size)
+ void glxShutdownMemory()
+ {
+     ++sNativeFrameGeneration;
++#if defined(MSCHARGED_TWEAKS) && defined(MSCHARGED_NATIVE) && defined(MSCHARGED_GAME_MODULE) && !defined(MSCHARGED_DIAGNOSTIC_RESOURCE_POOLS)
++    mscharged::platform::UnregisterGameGraphicsFramePools();
++#endif
+     nlFree(reinterpret_cast<void*>(sFrameMemory[0][0]));
+     nlFree(reinterpret_cast<void*>(sFrameMemory[0][1]));
+     memset(sFrameMemory, 0, sizeof(sFrameMemory));
+@@ -189,8 +192,16 @@ bool glxInitMemory(
+     sFrameMemorySizes[0] = frameMemSize1;
+     sFrameMemorySizes[1] = frameMemSize2;
+     sFrameMemoryInitialized = true;
++#if defined(MSCHARGED_TWEAKS) && defined(MSCHARGED_NATIVE) && defined(MSCHARGED_GAME_MODULE) && !defined(MSCHARGED_DIAGNOSTIC_RESOURCE_POOLS)
++    for (int pool = 0; pool < 2; ++pool)
++        mscharged::platform::RegisterGameGraphicsFramePool(
++            pool,
++            reinterpret_cast<void*>(sFrameMemory[0][pool]),
++            reinterpret_cast<void*>(sFrameMemory[1][pool]),
++            sFrameMemorySizes[pool]);
++#endif
+     return true;
+ #endif
+ }
+ 
+@@ -198,9 +209,13 @@ bool glxInitMemory(
+ 
+ void glplatFrameAllocNextFrame()
+ {
++#if defined(MSCHARGED_TWEAKS)
++#else
+ #if defined(MSCHARGED_NATIVE) && defined(MSCHARGED_GAME_MODULE)
+     mscharged::platform::GameGraphicsRetirementReservation nativeRetirement[2];
+ #endif
++#endif
+ #if defined(MSCHARGED_NATIVE) && defined(MSCHARGED_DIAGNOSTIC_RESOURCE_POOLS)
+     if (!sFrameMemoryInitialized) throw std::logic_error("GL frame memory is not initialized");
+     mscharged::InvalidateGraphicsCaches();
+@@ -220,10 +235,17 @@ void glplatFrameAllocNextFrame()
+     sCurrentFrame = newFrame;
+     sFrameMemoryUsed[newFrame][0] = 0;
+     sFrameMemoryUsed[newFrame][1] = 0;
++#if defined(MSCHARGED_TWEAKS)
++#if defined(MSCHARGED_NATIVE) && defined(MSCHARGED_GAME_MODULE)
++    for (int pool = 0; pool < 2; ++pool)
++        mscharged::platform::ResetGameGraphicsFramePool(newFrame, pool);
++#endif
++#else
+ #if defined(MSCHARGED_NATIVE) && defined(MSCHARGED_GAME_MODULE)
+     for (int pool = 0; pool < 2; ++pool)
+         nativeRetirement[pool].Commit((void*)sFrameMemory[newFrame][pool], sFrameMemorySizes[pool]);
+ #endif
++#endif
+     GXInvalidateVtxCache();
+     GXInvalidateTexAll();
+ #endif
+@@ -472,9 +494,13 @@ void* glplatResourceAlloc(
+ 
+ void* glplatFrameAlloc(unsigned long size, eGLMemory memType)
+ {
++#if defined(MSCHARGED_TWEAKS)
++#else
+ #if defined(MSCHARGED_NATIVE) && defined(MSCHARGED_GAME_MODULE)
+     mscharged::platform::GameGraphicsStorageReservation nativeStorage(size);
+ #endif
++#endif
+ #if defined(MSCHARGED_NATIVE) && defined(MSCHARGED_DIAGNOSTIC_RESOURCE_POOLS)
+     if (!sFrameMemoryInitialized) throw std::logic_error("GL frame memory is not initialized");
+     int pool = GetMemoryPoolIndex(memType);
+@@ -494,9 +520,15 @@ void* glplatFrameAlloc(unsigned long size, eGLMemory memType)
+         return 0;
+     }
+     sFrameMemoryUsed[sCurrentFrame][pool] = newSize;
++#if defined(MSCHARGED_TWEAKS)
++#if defined(MSCHARGED_NATIVE) && defined(MSCHARGED_GAME_MODULE)
++    mscharged::platform::CommitGameGraphicsFrameAlloc(pool, (void*)newTop, size);
++#endif
++#else
+ #if defined(MSCHARGED_NATIVE) && defined(MSCHARGED_GAME_MODULE)
+     nativeStorage.Commit((void*)newTop);
+ #endif
++#endif
+     return (void*)newTop;
+ #endif
+ }
+@@ -580,14 +612,11 @@ extern "C" int mscharged_rollback_frame_memory(const void** pointers, int capaci
+ extern "C" void mscharged_rollback_reuse_frame_memory(void)
+ {
+-#if defined(MSCHARGED_NATIVE) && defined(MSCHARGED_GAME_MODULE) && !defined(MSCHARGED_DIAGNOSTIC_RESOURCE_POOLS)
+-    mscharged::platform::GameGraphicsRetirementReservation nativeRetirement[2];
+-#endif
+     for (int pool = 0; pool < 2; ++pool)
+     {
+         sFrameMemoryUsed[sCurrentFrame][pool] = 0;
+ #if defined(MSCHARGED_NATIVE) && defined(MSCHARGED_GAME_MODULE) && !defined(MSCHARGED_DIAGNOSTIC_RESOURCE_POOLS)
+-        nativeRetirement[pool].Commit((void*)sFrameMemory[sCurrentFrame][pool], sFrameMemorySizes[pool]);
++        mscharged::platform::ResetGameGraphicsFramePool(sCurrentFrame, pool);
+ #endif
+     }
+ }

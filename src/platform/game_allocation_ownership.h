@@ -276,6 +276,14 @@ struct GameGraphicsArraySpan
 };
 GameGraphicsArraySpan ResolveGameGraphicsArray(const void* pointer);
 
+// Fast-path flat arena for glplatFrameAlloc double-buffered frame pools.
+// Registered in glxInitMemory, committed without mutex/heap/map overhead in
+// glplatFrameAlloc, and reset in O(1) in glplatFrameAllocNextFrame.
+void RegisterGameGraphicsFramePool(int pool, const void* frame0Base, const void* frame1Base, std::size_t bytes);
+void UnregisterGameGraphicsFramePools() noexcept;
+void CommitGameGraphicsFrameAlloc(int pool, const void* pointer, std::size_t bytes);
+void ResetGameGraphicsFramePool(int half, int pool) noexcept;
+
 MemoryAllocator* FindGameAllocationOwner(const void* pointer);
 void ValidateGameAllocationFree(MemoryAllocator& owner, const void* pointer);
 void FinishGameAllocationFree(const void* pointer);
