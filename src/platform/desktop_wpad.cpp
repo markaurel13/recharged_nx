@@ -568,6 +568,11 @@ bool ServiceSwitchHandheldGyro(State& state, bool active) {
         }
         state.handheld_sensor_handle = handle;
         state.handheld_sensor_started = true;
+        static bool s_loggedGyro = false;
+        if (!s_loggedGyro) {
+            SDL_Log("Switch: handheld Mega Strike gyroscope active");
+            s_loggedGyro = true;
+        }
         state.handheld_gyro = {};
         state.handheld_ts_ns = armTicksToNs(armGetSystemTick());
         HidSixAxisSensorState latest{};
@@ -581,8 +586,9 @@ bool ServiceSwitchHandheldGyro(State& state, bool active) {
     const size_t count = hidGetSixAxisSensorStates(state.handheld_sensor_handle, samples, 8);
     constexpr float kTwoPi = 6.28318530718f;
     constexpr float kGravityMs2 = 9.80665f;
-    for (int i = int(count) - 1; i >= 0; --i) {
-        const auto& s = samples[i];
+    const bool reverse = count > 1 && samples[0].sampling_number > samples[count - 1].sampling_number;
+    for (size_t idx = 0; idx < count; ++idx) {
+        const auto& s = samples[reverse ? (count - 1 - idx) : idx];
         if (s.sampling_number <= state.handheld_last_sample) continue;
         state.handheld_last_sample = s.sampling_number;
         const std::uint64_t dt = (s.delta_time > 0 && s.delta_time <= 100'000'000ULL)
@@ -619,7 +625,7 @@ mscharged::platform::NativeDpdObservation GamepadPointer(State& state, Device& p
     pad.pointer_camera = camera;
 #if defined(__SWITCH__)
     const bool use_handheld_gyro = state.megastrike_defense.load(std::memory_order_relaxed) &&
-        pad.channel == 0 && pad.profile.gyro_pointer && ServiceSwitchHandheldGyro(state, true);
+        pad.channel == 0 && ServiceSwitchHandheldGyro(state, true);
     if (use_handheld_gyro) {
         const bool recenter = focused && PadHeld(pad, mscharged::GamepadActionRecenterPointer);
         const bool centre = (recenter && !pad.recenter_held) || camera_on;
