@@ -7,6 +7,7 @@
 #if !defined(MSCHARGED_NATIVE) || !defined(MSCHARGED_GAME_MODULE) || !defined(MSCHARGED_TWEAKS)
 #error Game tweaks belong to the isolated original game module built with MSCHARGED_TWEAKS
 #endif
+#include "Game/AsyncLoading.h"
 #include "mscharged_tweaks.h"
 #include "NL/nlLocalization.h"
 #include "NL/nlTask.h"
@@ -356,7 +357,19 @@ extern "C" __attribute__((visibility("default"))) void charged_log_upd_tasks(boo
                         const double ms = double(t->mExecutionTime);
                         const bool isEndFrame = std::strcmp(name, "End Frame") == 0;
                         if ((!isEndFrame && ms > 12.0) || (isEndFrame && ms > 22.0))
-                            std::fprintf(stderr, "[task-spike] %s=%.2fms state=0x%X\n", name, ms, tm->mCurrentState);
+                        {
+                            if (std::strcmp(name, "Loading Task") == 0 && AsyncLoadingManager::Instance())
+                            {
+                                auto* lm = AsyncLoadingManager::Instance();
+                                std::fprintf(stderr, "[task-spike] %s=%.2fms state=0x%X seq=%u comment=%s\n",
+                                             name, ms, tm->mCurrentState, lm->mSequenceState,
+                                             lm->mLoadingComment ? lm->mLoadingComment : "(null)");
+                            }
+                            else
+                            {
+                                std::fprintf(stderr, "[task-spike] %s=%.2fms state=0x%X\n", name, ms, tm->mCurrentState);
+                            }
+                        }
                         for (auto& slot : s_slots)
                         {
                             if (!slot.name) { slot.name = name; slot.sumMs += ms; slot.maxMs = ms; break; }
