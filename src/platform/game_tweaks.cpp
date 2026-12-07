@@ -344,19 +344,23 @@ static std::thread::id sLogOwnerThread{};
 extern "C" __attribute__((visibility("default"))) void charged_pump_audio(void)
 {
 #if defined(__SWITCH__)
-    if (sLogOwnerThread != std::thread::id{} && std::this_thread::get_id() != sLogOwnerThread) return;
+    if (sLogOwnerThread == std::thread::id{} || std::this_thread::get_id() != sLogOwnerThread) return;
     if (!mscharged::platform::NativeInterruptsEnabled() ||
         mscharged::platform::NativeInterruptDispatchActive())
         return;
+    static bool s_pumping = false;
+    if (s_pumping) return;
     static std::chrono::steady_clock::time_point s_last{};
     const auto now = std::chrono::steady_clock::now();
     if (s_last != std::chrono::steady_clock::time_point{} &&
         now - s_last < std::chrono::milliseconds(2))
         return;
     s_last = now;
+    s_pumping = true;
     mscharged::platform::ServiceNativeAlarms();
     mscharged::platform::ServiceNativeInterruptController();
     mscharged::platform::ServiceNativeAI();
+    s_pumping = false;
 #endif
 }
 

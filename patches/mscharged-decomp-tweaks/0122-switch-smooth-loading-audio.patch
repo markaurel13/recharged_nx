@@ -3,8 +3,8 @@ Upstream-base: 8b9d92dd88b4c727cc6359ee4cd5ba128cced7b8
 
 Lower g_fYieldScriptBlockingTimeMS from 45ms to 6ms on Switch and pump
 ServiceNativeAI/Interrupts during AsyncLoading, Inventory::ParseChunks,
-AnimInventory::AddAnimBundle, DestroyFEState/DestroyGameState, and
-AsyncManager::Service to prevent >12ms audio buffer underruns.
+AnimInventory::AddAnimBundle, DestroyFEState/DestroyGameState,
+AsyncManager::Service, and nlMalloc/nlFree to prevent >12ms audio underruns.
 
 diff --git a/include/Game/Inventory.h b/include/Game/Inventory.h
 index c6de024..66fe252 100644
@@ -189,3 +189,44 @@ index 4dcaeb8..dfe2c21 100644
          auto* entry = nlDLRingGetStart(m_activeEntryList);
          auto* tail = entry->Phase == READ_HEAD ? entry->m_next : 0;
  #ifdef MSCHARGED_DIAGNOSTIC_FRONTEND_DVD_ERRORS
+diff --git a/src/NL/nlMemory.cpp b/src/NL/nlMemory.cpp
+index 8889f70..841cd2e 100644
+--- a/src/NL/nlMemory.cpp
++++ b/src/NL/nlMemory.cpp
+@@ -1,5 +1,8 @@
+ #if defined(MSCHARGED_TWEAKS)
+ #include "mscharged_rollback_audio.h"
++#if defined(__SWITCH__)
++extern "C" void charged_pump_audio(void);
++#endif
+ #endif
+ #include "NL/nlMemory.h"
+ #if defined(MSCHARGED_NATIVE) && defined(MSCHARGED_GAME_MODULE)
+@@ -113,15 +116,27 @@ void* operator new[](unsigned long size)
+ 
+ void* nlMalloc(unsigned long size)
+ {
++#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
++    static thread_local unsigned s_pumpTick = 0;
++    if ((++s_pumpTick & 63u) == 0u) charged_pump_audio();
++#endif
+     return AllocateMemory(size, 8, false);
+ }
+ 
+ void* nlMalloc(unsigned long size, unsigned int alignment, bool fromEnd)
+ {
++#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
++    static thread_local unsigned s_pumpTick = 0;
++    if ((++s_pumpTick & 63u) == 0u) charged_pump_audio();
++#endif
+     return AllocateMemory(size, alignment, fromEnd);
+ }
+ 
+ void nlFree(void* ptr)
+ {
++#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
++    static thread_local unsigned s_pumpTick = 0;
++    if ((++s_pumpTick & 63u) == 0u) charged_pump_audio();
++#endif
+     FreeMemory(ptr);
+ }

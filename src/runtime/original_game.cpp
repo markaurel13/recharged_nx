@@ -5492,10 +5492,10 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                 if(aurora::gx::fifo::get_buffer_size()>=kFifoDrainBytes) AuroraGXSync();
                 // The original frame performs every GX/VI wait it needs. Join the
                 // FIFO/render workers only for a pending, usable host observation.
-                const bool logoDue=sourceBoot && lastBootPhase==3 && !bootLogoCaptured &&
+                const bool logoDue=(!interactive || resizeCheck) && sourceBoot && lastBootPhase==3 && !bootLogoCaptured &&
                     now-bootLogoStart>=std::chrono::milliseconds(600);
-                const bool stageDue=!stageAnnounced && now-stageStart>=std::chrono::milliseconds(500);
-                const bool captureDue=!snapshot &&
+                const bool stageDue=(!interactive || resizeCheck) && !stageAnnounced && now-stageStart>=std::chrono::milliseconds(500);
+                const bool captureDue=(!interactive || resizeCheck) && !snapshot &&
                     now-stageStart>=std::chrono::seconds(resizeStage?8:3) &&
                     (!optionsScene || optionsReady) && bootReady;
                 if(!logoDue && !stageDue && !captureDue) {
