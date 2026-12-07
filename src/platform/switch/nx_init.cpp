@@ -466,6 +466,25 @@ extern "C" void userAppExit(void)
 
 // Threads that ask for no stack size get 8 MiB: Tint's resolver recurses
 // deeply, and libnx's default is far smaller (linked with --wrap=pthread_create).
+extern "C" void __real_padUpdate(PadState* pad);
+extern "C" void __wrap_padUpdate(PadState* pad)
+{
+    if (!pad) return;
+    bool hasExternal = false;
+    for (int i = 0; i < 8; ++i)
+    {
+        if (hidGetNpadStyleSet(static_cast<HidNpadIdType>(HidNpadIdType_No1 + i)) != 0)
+        {
+            hasExternal = true;
+            break;
+        }
+    }
+    const bool savedReadHandheld = pad->read_handheld;
+    if (hasExternal) pad->read_handheld = false;
+    __real_padUpdate(pad);
+    pad->read_handheld = savedReadHandheld;
+}
+
 extern "C" int __real_pthread_create(pthread_t* thread, const pthread_attr_t* attr, void* (*start)(void*),
     void* arg);
 

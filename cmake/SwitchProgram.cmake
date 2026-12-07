@@ -29,7 +29,7 @@ endif()
 # PC, a working folder without the device name and SDL2's audio thread above the
 # game's pipeline threads (src/platform/switch/nx_init.cpp).
 target_link_options(mscharged PRIVATE -Wl,--wrap=pthread_create -Wl,--wrap=rename -Wl,--wrap=getcwd
-    -Wl,--wrap=SDL_SYS_SetThreadPriority -Wl,--wrap=svcSetThreadCoreMask
+    -Wl,--wrap=SDL_SYS_SetThreadPriority -Wl,--wrap=svcSetThreadCoreMask -Wl,--wrap=padUpdate
     -Wl,--wrap=THPVideoDecode -Wl,--wrap=AuroraTHPVideoDecodeBounded
     -Wl,--wrap=_malloc_r -Wl,--wrap=_free_r -Wl,--wrap=_calloc_r
     -Wl,--wrap=_realloc_r -Wl,--wrap=_memalign_r -Wl,--wrap=_malloc_usable_size_r)
