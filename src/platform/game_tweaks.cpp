@@ -334,6 +334,24 @@ __attribute__((visibility("default"))) int charged_take_stadium(void)
     return stadium;
 }
 
+static unsigned long long g_core0ProfNs[16]{};
+
+extern "C" unsigned long long charged_prof_now_ns(void)
+{
+    return static_cast<unsigned long long>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+}
+
+extern "C" void charged_prof_add(int idx, unsigned long long ns)
+{
+    if (idx >= 0 && idx < 16)
+    {
+        g_core0ProfNs[idx] += ns;
+    }
+}
+
 extern "C" __attribute__((visibility("default"))) void charged_log_upd_tasks(bool printNow)
 {
     struct TaskProfSlot { const char* name = nullptr; double sumMs = 0.0; };
@@ -379,6 +397,20 @@ extern "C" __attribute__((visibility("default"))) void charged_log_upd_tasks(boo
         }
     }
     std::fprintf(stderr, "\n");
+    const auto pms = [&](int idx) { return double(g_core0ProfNs[idx]) / 1e6 / d; };
+    const double renTot = pms(0);
+    const double renKnown = pms(1) + pms(2) + pms(3) + pms(4) + pms(5) + pms(6);
+    const double renRest = renTot > renKnown ? (renTot - renKnown) : 0.0;
+    std::fprintf(stderr,
+        "[core0-ren] tot=%.2f nis=%.2f npc=%.2f snap=%.2f hud=%.2f fx=%.2f crowd=%.2f rest=%.2f\n",
+        renTot, pms(1), pms(2), pms(3), pms(4), pms(5), pms(6), renRest);
+    const double fixTot = pms(7);
+    const double fixKnown = pms(8) + pms(9) + pms(10) + pms(11) + pms(12) + pms(13);
+    const double fixRest = fixTot > fixKnown ? (fixTot - fixKnown) : 0.0;
+    std::fprintf(stderr,
+        "[core0-fix] tot=%.2f ai=%.2f pre=%.2f phys=%.2f post=%.2f net=%.2f snapG=%.2f rest=%.2f\n",
+        fixTot, pms(8), pms(9), pms(10), pms(11), pms(12), pms(13), fixRest);
+    for (auto& ns : g_core0ProfNs) ns = 0;
     s_frames = 0;
 }
 

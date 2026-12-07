@@ -1,0 +1,296 @@
+diff --git a/src/Game/Task/FixedUpdateTask.cpp b/src/Game/Task/FixedUpdateTask.cpp
+index 38e08a9..fc23421 100644
+--- a/src/Game/Task/FixedUpdateTask.cpp
++++ b/src/Game/Task/FixedUpdateTask.cpp
+@@ -44,6 +44,24 @@
+ #if defined(MSCHARGED_TWEAKS)
+ #include "mscharged_autopilot.h"
+ #endif
++
++#if defined(MSCHARGED_TWEAKS)
++extern "C" unsigned long long charged_prof_now_ns(void);
++extern "C" void charged_prof_add(int idx, unsigned long long ns);
++namespace
++{
++struct ChargedFixProfScope
++{
++    int idx;
++    unsigned long long t0;
++    explicit ChargedFixProfScope(int i) : idx(i), t0(charged_prof_now_ns()) {}
++    ~ChargedFixProfScope() { charged_prof_add(idx, charged_prof_now_ns() - t0); }
++};
++} // namespace
++#define CHARGED_FIX_SCOPE(idx) ChargedFixProfScope _charged_fix_scope(idx)
++#else
++#define CHARGED_FIX_SCOPE(idx) ((void)0)
++#endif
+ #if defined(MSCHARGED_TWEAKS)
+ #include "mscharged_replay.h"
+ #endif
+@@ -526,6 +544,7 @@ static void PostPhysicsAITask(float fDeltaT)
+ 
+ void FixedUpdateTask::CallFixedUpdateTasks()
+ {
++    CHARGED_FIX_SCOPE(7);
+     ++gGameplayContextDepth;
+     mFrame++;
+     mSimulationTime += g_fSimulationTick;
+@@ -534,22 +553,35 @@ void FixedUpdateTask::CallFixedUpdateTasks()
+     GetInputRouter();
+     DispatchDetermDataEvents();
+ 
+-    AIUpdateTask(g_fSimulationTick);
++    {
++        CHARGED_FIX_SCOPE(8);
++        AIUpdateTask(g_fSimulationTick);
+ #if defined(VERSION_R4QP01_REV1) || defined(VERSION_R4QP01_REV2)
+-    ++gFramesSinceElectrocutionSound;
++        ++gFramesSinceElectrocutionSound;
+ #endif
+ #if defined(MSCHARGED_TWEAKS) && defined(MSCHARGED_SIM_RUNTIME)
+-    if (MSCHARGED_SIM_IS(MSCHARGED_SIM_EUROPE))
+-        ++gFramesSinceElectrocutionSound;
++        if (MSCHARGED_SIM_IS(MSCHARGED_SIM_EUROPE))
++            ++gFramesSinceElectrocutionSound;
+ #endif
+-    ClearPlayerPlayerCollisionCache();
+-    gNPCManager->UpdateAINPCs(g_fSimulationTick);
+-    PrePhysicsAITask(g_fSimulationTick);
+-    PhysicsUpdate(g_PhysicsWorld, GetPhysicsUpdateTick());
+-    PostPhysicsAITask(g_fSimulationTick);
++        ClearPlayerPlayerCollisionCache();
++        gNPCManager->UpdateAINPCs(g_fSimulationTick);
++    }
++    {
++        CHARGED_FIX_SCOPE(9);
++        PrePhysicsAITask(g_fSimulationTick);
++    }
++    {
++        CHARGED_FIX_SCOPE(10);
++        PhysicsUpdate(g_PhysicsWorld, GetPhysicsUpdateTick());
++    }
++    {
++        CHARGED_FIX_SCOPE(11);
++        PostPhysicsAITask(g_fSimulationTick);
++    }
+ 
+     if (NetMesh::s_bAnimatedNetMeshEnabled)
+     {
++        CHARGED_FIX_SCOPE(12);
+         bool i = true;
+         float goalieX = (float)fabs(g_pTeams[0]->GetGoalie()->m_DetChar.m_v3Position.x);
+         if (goalieX > cField::GetGoalLineX(1U))
+@@ -578,5 +610,8 @@ void FixedUpdateTask::CallFixedUpdateTasks()
+     // the goal replays only from its last seconds on.
+     if (!mscharged_tweak_replay_skips_snapshot())
+ #endif
+-    ReplayManager::Instance()->GrabSnapshot();
++    {
++        CHARGED_FIX_SCOPE(13);
++        ReplayManager::Instance()->GrabSnapshot();
++    }
+ }
+diff --git a/src/Game/Task/GameRenderTask.cpp b/src/Game/Task/GameRenderTask.cpp
+index a425bab..c69dce2 100644
+--- a/src/Game/Task/GameRenderTask.cpp
++++ b/src/Game/Task/GameRenderTask.cpp
+@@ -43,6 +43,24 @@
+ #include "Game/Render/CrowdImpostorManager.h"
+ #include "Game/Render/WorldNPC.h"
+ #include "Game/ReplayManager.h"
++
++#if defined(MSCHARGED_TWEAKS)
++extern "C" unsigned long long charged_prof_now_ns(void);
++extern "C" void charged_prof_add(int idx, unsigned long long ns);
++namespace
++{
++struct ChargedCore0ProfScope
++{
++    int idx;
++    unsigned long long t0;
++    explicit ChargedCore0ProfScope(int i) : idx(i), t0(charged_prof_now_ns()) {}
++    ~ChargedCore0ProfScope() { charged_prof_add(idx, charged_prof_now_ns() - t0); }
++};
++} // namespace
++#define CHARGED_PROF_SCOPE(idx) ChargedCore0ProfScope _charged_prof_scope(idx)
++#else
++#define CHARGED_PROF_SCOPE(idx) ((void)0)
++#endif
+ #include "Game/Task/FixedUpdateTask.h"
+ #include "Game/SharedStaticStorage.h"
+ #include "NL/MemAlloc.h"
+@@ -202,6 +220,7 @@ void InstallImageRenderCallback()
+ 
+ void GameRenderTask::Run(float fDeltaT)
+ {
++    CHARGED_PROF_SCOPE(0);
+ #if defined(MSCHARGED_TWEAKS)
+     // A rollback's replay draws nothing: its frame was drawn when it first
+     // ran, and GLView drops what a replay attaches. The updates around the
+@@ -268,10 +287,14 @@ void GameRenderTask::Run(float fDeltaT)
+         g_nCharacterView = eCLV_PictureInPicture;
+         saveShadowView = SetCharacterShadowView(pipView);
+ 
+-        NisPlayer::Instance()->Render(0);
++        {
++            CHARGED_PROF_SCOPE(1);
++            NisPlayer::Instance()->Render(0);
++        }
+ 
+         if (NisPlayer::Instance()->mOverlayMode == NIS_OVERLAY_HOLOTRON)
+         {
++            CHARGED_PROF_SCOPE(3);
+             ReplayManager::Instance()->RenderSnapshotAt(0.0f);
+         }
+         else
+@@ -293,17 +316,26 @@ void GameRenderTask::Run(float fDeltaT)
+         BasicStadium::GetCurrentStadium()->m_pOpaqueView = saveStadiumOpaqueView;
+         BasicStadium::GetCurrentStadium()->m_pAlphaView = saveStadiumAlphaView;
+ 
+-        NisPlayer::Instance()->Render(1);
++        {
++            CHARGED_PROF_SCOPE(1);
++            NisPlayer::Instance()->Render(1);
++        }
+         RenderFrame(0.0f, false);
+     }
+     else
+     {
+-        NisPlayer::Instance()->Render(0);
++        {
++            CHARGED_PROF_SCOPE(1);
++            NisPlayer::Instance()->Render(0);
++        }
+         RenderFrame(fDeltaT, false);
+ #if defined(MSCHARGED_TWEAKS)
+         if (draw)
+ #endif
+-        gpNumberDisplay->Render();
++        {
++            CHARGED_PROF_SCOPE(4);
++            gpNumberDisplay->Render();
++        }
+     }
+ }
+ 
+@@ -413,6 +445,7 @@ void GameRenderTask::RenderFrame(float fDeltaT, bool bPictureInPicture)
+ 
+     if (!bCaptainShot)
+     {
++        CHARGED_PROF_SCOPE(2);
+         WorldNPCManager* worldNPCs = gpWorldNPCManager;
+ #if defined(MSCHARGED_TWEAKS)
+         // Performance mode: no decorative world NPCs (riot guards, flags).
+@@ -425,17 +458,23 @@ void GameRenderTask::RenderFrame(float fDeltaT, bool bPictureInPicture)
+ 
+     float dt = (nlTaskManager::m_pInstance->mCurrentState == TASK_PAUSED) ? 0.0f : fDeltaT;
+ 
+-    Jumbotron::instance.Update(dt);
+-    CrowdManager::instance.Update(dt);
++    {
++        CHARGED_PROF_SCOPE(6);
++        Jumbotron::instance.Update(dt);
++        CrowdManager::instance.Update(dt);
++    }
++    {
++        CHARGED_PROF_SCOPE(5);
+ #if defined(MSCHARGED_TWEAKS)
+-    if (draw)
++        if (draw)
+ #endif
+-    FlareHandler::instance.Render();
+-    UpdateWarble(&gWarble, dt);
++        FlareHandler::instance.Render();
++        UpdateWarble(&gWarble, dt);
+ #if defined(MSCHARGED_TWEAKS)
+-    if (draw)
++        if (draw)
+ #endif
+-    RenderWarble(&gWarble);
++        RenderWarble(&gWarble);
++    }
+     UpdateAttackSideIndicators();
+ 
+     for (int charIndex = 0; charIndex < 10; charIndex++)
+@@ -466,6 +505,7 @@ void GameRenderTask::RenderFrame(float fDeltaT, bool bPictureInPicture)
+ 
+     if (g_bRenderWorldEffects)
+     {
++        CHARGED_PROF_SCOPE(2);
+ #if defined(MSCHARGED_TWEAKS)
+         if (draw)
+ #endif
+@@ -475,6 +515,7 @@ void GameRenderTask::RenderFrame(float fDeltaT, bool bPictureInPicture)
+ 
+     if (nlTaskManager::m_pInstance->mCurrentState != TASK_FRONTEND)
+     {
++        CHARGED_PROF_SCOPE(3);
+         ReplayManager::Instance()->RenderSnapshotAt(fDeltaT);
+     }
+     else
+@@ -487,6 +528,7 @@ void GameRenderTask::RenderFrame(float fDeltaT, bool bPictureInPicture)
+     if (currState == TASK_GAMEPLAY
+         || (currState == TASK_PAUSED && nlTaskManager::m_pInstance->mPreviousState == TASK_GAMEPLAY))
+     {
++        CHARGED_PROF_SCOPE(4);
+         if (g_pGame->mbCaptainShotToScoreOn)
+         {
+             float indicatorDt;
+@@ -530,35 +572,39 @@ void GameRenderTask::RenderFrame(float fDeltaT, bool bPictureInPicture)
+         lastTick = tick;
+     }
+ 
+-    WorldDarkening::Instance().Update(fDeltaT);
++    {
++        CHARGED_PROF_SCOPE(5);
++        WorldDarkening::Instance().Update(fDeltaT);
+ #if defined(MSCHARGED_TWEAKS)
+-    if (draw)
++        if (draw)
+ #endif
+-    WorldDarkening::Instance().Render();
++        WorldDarkening::Instance().Render();
+ #if defined(MSCHARGED_TWEAKS)
+-    if (draw)
++        if (draw)
+ #endif
+-    RenderShadowVolumeBlend(GetLayerView(eCLV_ShadowVolumeBlend));
+-    DepthOfFieldManager::instance.Update();
++        RenderShadowVolumeBlend(GetLayerView(eCLV_ShadowVolumeBlend));
++        DepthOfFieldManager::instance.Update();
+ 
+-    if ((nlTaskManager::m_pInstance->mCurrentState & 0x00020008) == 0)
+-    {
+-        BlurManager::Update(fDeltaT);
+-    }
++        if ((nlTaskManager::m_pInstance->mCurrentState & 0x00020008) == 0)
++        {
++            BlurManager::Update(fDeltaT);
++        }
+ 
+-    if (glTextureLoad(glGetTexture("target/warble")))
+-    {
+-        WarbleTest(fDeltaT);
+-    }
++        if (glTextureLoad(glGetTexture("target/warble")))
++        {
++            WarbleTest(fDeltaT);
++        }
+ 
+-    if (g_bRenderWorldEffects)
+-    {
+-        PhotoFlash::Render(fDeltaT);
+-        UpdateElectricFence(fDeltaT);
++        if (g_bRenderWorldEffects)
++        {
++            PhotoFlash::Render(fDeltaT);
++            UpdateElectricFence(fDeltaT);
++        }
+     }
+ 
+     if (g_bRenderWorldEffects)
+     {
++        CHARGED_PROF_SCOPE(6);
+ #if defined(MSCHARGED_TWEAKS)
+         // A replay draws nothing: the crowd's impostors, their views, sprites
+         // and clusters, serve the drawing alone.
