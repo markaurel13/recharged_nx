@@ -2,9 +2,39 @@ Subject: Switch: lower AsyncLoading yield budget to 6ms and pump audio during lo
 Upstream-base: 8b9d92dd88b4c727cc6359ee4cd5ba128cced7b8
 
 Lower g_fYieldScriptBlockingTimeMS from 45ms to 6ms on Switch and pump
-ServiceNativeAI/Interrupts during AsyncLoading, AnimInventory::AddAnimBundle,
-and AsyncManager::Service to prevent >12ms audio buffer underruns.
+ServiceNativeAI/Interrupts during AsyncLoading, Inventory::ParseChunks,
+AnimInventory::AddAnimBundle, DestroyFEState/DestroyGameState, and
+AsyncManager::Service to prevent >12ms audio buffer underruns.
 
+diff --git a/include/Game/Inventory.h b/include/Game/Inventory.h
+index c6de024..66fe252 100644
+--- a/include/Game/Inventory.h
++++ b/include/Game/Inventory.h
+@@ -3,6 +3,9 @@
+ 
+ #include "NL/nlPrint.h"
+ 
++#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
++extern "C" void charged_pump_audio(void);
++#endif
+ #include "Game/SAnim.h"
+ #include "NL/nlList.h"
+ #include "NL/nlString.h"
+@@ -35,8 +38,14 @@ public:
+ 
+     void ParseChunks(nlChunk* chunk, nlChunk* end)
+     {
++#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
++        int pumpCount = 0;
++#endif
+         while (chunk != end)
+         {
++#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
++            if ((pumpCount++ & 7) == 0) charged_pump_audio();
++#endif
+             ParseChunk(chunk);
+             chunk = chunk->GetNextChunk();
+         }
 diff --git a/src/Game/AnimInventory.cpp b/src/Game/AnimInventory.cpp
 index 423d69c..da581c8 100644
 --- a/src/Game/AnimInventory.cpp
@@ -31,7 +61,7 @@ index 423d69c..da581c8 100644
          m_pSAnims[i]
              = inventory->Find((char*)m_pAnimProperties[i].animName);
 diff --git a/src/Game/AsyncLoading.cpp b/src/Game/AsyncLoading.cpp
-index fa61298..17fba4d 100644
+index fa61298..c49434e 100644
 --- a/src/Game/AsyncLoading.cpp
 +++ b/src/Game/AsyncLoading.cpp
 @@ -163,7 +163,12 @@ void DestroyCharacters();
@@ -77,7 +107,56 @@ index fa61298..17fba4d 100644
          FESceneManager::Instance()->Update(0.0f);
          FEResourceManager::Instance()->Run(0.0f);
      }
-@@ -2277,6 +2291,9 @@ void DestroyGameState(AsyncLoadingManager* manager)
+@@ -1900,12 +1914,21 @@ void DestroyFrontEndState(AsyncLoadingManager* manager)
+     ImpostorManager::GetInstance()->ResetImpostors();
+     ImpostorManager::GetInstance()->Uninitialize();
+     FESceneManager::Instance()->ClearTopMostScene();
++#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
++    charged_pump_audio();
++#endif
+     GameSceneManager::Instance()->PopEntireStack();
++#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
++    charged_pump_audio();
++#endif
+     if (GameSceneManager::s_pInstance != 0)
+     {
+         delete GameSceneManager::s_pInstance;
+         GameSceneManager::s_pInstance = 0;
+     }
++#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
++    charged_pump_audio();
++#endif
+ 
+     if (MiiManager::s_pInstance != 0)
+     {
+@@ -1913,6 +1936,9 @@ void DestroyFrontEndState(AsyncLoadingManager* manager)
+         MiiManager::s_pInstance = 0;
+     }
+     FESceneManager::Instance()->ForceImmediateStackProcessing();
++#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
++    charged_pump_audio();
++#endif
+     FEResourceManager::Instance()->UnloadPermanentResourceBundle();
+     UnloadFEMiniBundle();
+     FEResourceManager::Instance()->Cleanup();
+@@ -2266,6 +2292,9 @@ void DestroyGameState(AsyncLoadingManager* manager)
+         g_pOverlayManager = 0;
+     }
+     FESceneManager::Instance()->ForceImmediateStackProcessing();
++#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
++    charged_pump_audio();
++#endif
+ 
+     FlareHandler::instance.Cleanup();
+     NisPlayer::Instance()->StopNisCue();
+@@ -2273,10 +2302,16 @@ void DestroyGameState(AsyncLoadingManager* manager)
+     NisPlayer::Instance()->ReleaseCachedNisBuffers();
+     ReplayChoreo::Instance().Reset();
+     ReplayManager::Instance()->Uninitialize();
++#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
++    charged_pump_audio();
++#endif
+ 
      while (!FESceneManager::Instance()->AreAllScenesValid())
      {
          nlServiceFileSystem();

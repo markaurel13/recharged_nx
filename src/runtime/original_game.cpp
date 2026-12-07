@@ -5499,7 +5499,10 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                     now-stageStart>=std::chrono::seconds(resizeStage?8:3) &&
                     (!optionsScene || optionsReady) && bootReady;
                 if(!logoDue && !stageDue && !captureDue) {
-                    std::this_thread::yield(); continue;
+#if !defined(__SWITCH__)
+                    std::this_thread::yield();
+#endif
+                    continue;
                 }
                 // This mutex-protected completion is only an eligibility probe.
                 // Keep both joins and the retained snapshot query below before
