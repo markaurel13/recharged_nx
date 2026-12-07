@@ -11,7 +11,11 @@
 #include "mscharged_tweaks.h"
 #include "NL/nlLocalization.h"
 #include "NL/nlTask.h"
+#include "platform/ai.h"
+#include "platform/alarms.h"
 #include "platform/game_tweak_state.h"
+#include "platform/interrupt_controller.h"
+#include "platform/interrupts.h"
 #include "platform/tweak_frame_state.h"
 
 #include <atomic>
@@ -335,8 +339,30 @@ __attribute__((visibility("default"))) int charged_take_stadium(void)
     return stadium;
 }
 
+static std::thread::id sLogOwnerThread{};
+
+extern "C" __attribute__((visibility("default"))) void charged_pump_audio(void)
+{
+#if defined(__SWITCH__)
+    if (sLogOwnerThread != std::thread::id{} && std::this_thread::get_id() != sLogOwnerThread) return;
+    if (!mscharged::platform::NativeInterruptsEnabled() ||
+        mscharged::platform::NativeInterruptDispatchActive())
+        return;
+    static std::chrono::steady_clock::time_point s_last{};
+    const auto now = std::chrono::steady_clock::now();
+    if (s_last != std::chrono::steady_clock::time_point{} &&
+        now - s_last < std::chrono::milliseconds(2))
+        return;
+    s_last = now;
+    mscharged::platform::ServiceNativeAlarms();
+    mscharged::platform::ServiceNativeInterruptController();
+    mscharged::platform::ServiceNativeAI();
+#endif
+}
+
 extern "C" __attribute__((visibility("default"))) void charged_log_upd_tasks(bool printNow)
 {
+    if (sLogOwnerThread == std::thread::id{}) sLogOwnerThread = std::this_thread::get_id();
     struct TaskProfSlot { const char* name = nullptr; double sumMs = 0.0; double maxMs = 0.0; };
     static TaskProfSlot s_slots[32]{};
     static unsigned s_frames = 0;

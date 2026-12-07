@@ -1,0 +1,112 @@
+Subject: Switch: lower AsyncLoading yield budget to 6ms and pump audio during loading
+Upstream-base: 8b9d92dd88b4c727cc6359ee4cd5ba128cced7b8
+
+Lower g_fYieldScriptBlockingTimeMS from 45ms to 6ms on Switch and pump
+ServiceNativeAI/Interrupts during AsyncLoading, AnimInventory::AddAnimBundle,
+and AsyncManager::Service to prevent >12ms audio buffer underruns.
+
+diff --git a/src/Game/AnimInventory.cpp b/src/Game/AnimInventory.cpp
+index 423d69c..da581c8 100644
+--- a/src/Game/AnimInventory.cpp
++++ b/src/Game/AnimInventory.cpp
+@@ -3,6 +3,10 @@
+ 
+ #include "NL/nlMemory.h"
+ 
++#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
++extern "C" void charged_pump_audio(void);
++#endif
++
+ cInventory<cSAnim>* g_pDefaultSAnimInventory = 0;
+ 
+ cAnimInventory::cAnimInventory(const AnimProperties* props, int count)
+@@ -45,6 +49,9 @@ void cAnimInventory::AddAnimBundle(
+ 
+     for (i = 0; i < m_nNumProperties; i++)
+     {
++#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
++        if ((i & 15) == 0) charged_pump_audio();
++#endif
+         inventory = m_pSAnimInventory;
+         m_pSAnims[i]
+             = inventory->Find((char*)m_pAnimProperties[i].animName);
+diff --git a/src/Game/AsyncLoading.cpp b/src/Game/AsyncLoading.cpp
+index fa61298..17fba4d 100644
+--- a/src/Game/AsyncLoading.cpp
++++ b/src/Game/AsyncLoading.cpp
+@@ -163,7 +163,12 @@ void DestroyCharacters();
+ bool g_VerboseAudio;
+ bool g_bDumpMemoryStatsOnLoad;
+ float g_fScriptBlockingWarningMS = 50.0f;
++#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
++extern "C" void charged_pump_audio(void);
++float g_fYieldScriptBlockingTimeMS = 6.0f;
++#else
+ float g_fYieldScriptBlockingTimeMS = 45.0f;
++#endif
+ 
+ static const char* sPreviousLoadingComment;
+ static BaseSceneHandler* sLoadingScene;
+@@ -238,6 +243,9 @@ static inline bool IsSidekickInCurrentGame(eSidekickID sidekick)
+ 
+ static inline void FinishLoadingStep(AsyncLoadingManager* manager)
+ {
++#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
++    charged_pump_audio();
++#endif
+     if (nlGetTickerDifference(manager->mStageStartTick, nlGetTicker())
+         > g_fYieldScriptBlockingTimeMS)
+     {
+@@ -1597,6 +1605,9 @@ void DestroyFrontEndFast(AsyncLoadingManager* manager)
+     while (!FESceneManager::Instance()->AreAllScenesValid())
+     {
+         nlServiceFileSystem();
++#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
++        charged_pump_audio();
++#endif
+         FESceneManager::Instance()->Update(0.0f);
+         FEResourceManager::Instance()->Run(0.0f);
+     }
+@@ -1893,6 +1904,9 @@ void DestroyFrontEndState(AsyncLoadingManager* manager)
+     while (!FESceneManager::Instance()->AreAllScenesValid())
+     {
+         nlServiceFileSystem();
++#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
++        charged_pump_audio();
++#endif
+         FESceneManager::Instance()->Update(0.0f);
+         FEResourceManager::Instance()->Run(0.0f);
+     }
+@@ -2277,6 +2291,9 @@ void DestroyGameState(AsyncLoadingManager* manager)
+     while (!FESceneManager::Instance()->AreAllScenesValid())
+     {
+         nlServiceFileSystem();
++#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
++        charged_pump_audio();
++#endif
+         FESceneManager::Instance()->Update(0.0f);
+         FEResourceManager::Instance()->Run(0.0f);
+     }
+diff --git a/src/NL/nlFileGC.cpp b/src/NL/nlFileGC.cpp
+index 4dcaeb8..dfe2c21 100644
+--- a/src/NL/nlFileGC.cpp
++++ b/src/NL/nlFileGC.cpp
+@@ -1,5 +1,8 @@
+ #if defined(MSCHARGED_TWEAKS)
+ #include "mscharged_rollback_audio.h"
++#if defined(__SWITCH__)
++extern "C" void charged_pump_audio(void);
++#endif
+ #endif
+ #include "revolution/dvd/dvd.h"
+ #include "revolution/os/OSInterrupt.h"
+@@ -477,6 +480,9 @@ void AsyncManager::Service()
+ #ifdef MSCHARGED_NATIVE
+     while (m_activeEntryList)
+     {
++#if defined(__SWITCH__) && defined(MSCHARGED_TWEAKS)
++        charged_pump_audio();
++#endif
+         auto* entry = nlDLRingGetStart(m_activeEntryList);
+         auto* tail = entry->Phase == READ_HEAD ? entry->m_next : 0;
+ #ifdef MSCHARGED_DIAGNOSTIC_FRONTEND_DVD_ERRORS

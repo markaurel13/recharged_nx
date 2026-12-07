@@ -4757,6 +4757,7 @@ int mscharged::RunOriginalGame(int argc, char** argv,
         std::chrono::steady_clock::time_point outerPrevEnd{};
         while(!exit && (interactive || !snapshot)) {
             const auto outerAur0=std::chrono::steady_clock::now();
+            const auto outerBotUs=hasOuterPrev ? static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(outerAur0-outerPrevEnd).count()) : 0ull;
             for(const auto* event=aurora_update();event->type!=AURORA_NONE;++event) {
                 if(event->type!=AURORA_EXIT)continue;
                 // Closing: the game's own shutdown may end the process.
@@ -5403,9 +5404,9 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                             using namespace mscharged::runtime;
                             const auto fms=[&](unsigned p){ return double(gx_now.phases[p]-s_fPrev.phases[p])/1e6; };
                             std::fprintf(stderr,
-                                "[gx-spike] frame=%u wall=%.2fms game=%.2fms (aur=%.2f mem=%.2f pre=%.2f pace=%.2f menus=%.2f feed=%.2f pads=%.2f gap=%.2f) upd=%.2f send=%.2f priorW=%.2f parseW=%.2f doneW=%.2f retW=%.2f ren=%.2f sub=%.2f aud=%.2f aiShort=+%llu aiHeld=+%llu aiCoal=+%llu aiSkip=+%llu\n",
+                                "[gx-spike] frame=%u wall=%.2fms game=%.2fms (bot=%.2f aur=%.2f mem=%.2f pre=%.2f pace=%.2f menus=%.2f feed=%.2f pads=%.2f gap=%.2f) upd=%.2f send=%.2f priorW=%.2f parseW=%.2f doneW=%.2f retW=%.2f ren=%.2f sub=%.2f aud=%.2f aiShort=+%llu aiHeld=+%llu aiCoal=+%llu aiSkip=+%llu\n",
                                 frames, wallDtMs, double(gx_game_us)/1000.0,
-                                double(outerAurUs)/1000.0, double(outerMemUs)/1000.0, double(outerPreUs)/1000.0,
+                                double(outerBotUs)/1000.0, double(outerAurUs)/1000.0, double(outerMemUs)/1000.0, double(outerPreUs)/1000.0,
                                 double(outerPaceUs)/1000.0, double(outerMenusUs)/1000.0, double(outerFeedUs)/1000.0, double(outerPadsUs)/1000.0, double(outerGapUs)/1000.0,
                                 fms(kPhaseUpdate), fms(kPhaseSend), fms(kPhasePriorWait), fms(kPhaseParseWait),
                                 fms(kPhaseDoneWait), fms(kPhaseRetraceWait), fms(kPhaseRender), fms(kPhaseSubmit), fms(kPhaseAudio),
