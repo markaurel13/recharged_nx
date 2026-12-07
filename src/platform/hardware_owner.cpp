@@ -15,6 +15,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <chrono>
 #include <limits>
@@ -31,17 +32,22 @@ struct Owner {
     mscharged::platform::StmInput stm{};
     std::uint64_t pending_power{};
     bool ready{}, active{}, overflow{}, registered{};
+    std::atomic<bool> ready_atomic{false};
+    std::atomic<bool> pending_latch_work{false};
     bool desktop_cadence{};
     bool watched{}, close_retained{}, close_armed{}, close_requested{}, close_submitted{};
     SDL_Window* close_window{};
     std::uint32_t close_type{};
     std::uint64_t close_timestamp{};
     std::chrono::steady_clock::time_point next_input{};
+    std::chrono::steady_clock::time_point next_slow_service{};
 };
 Owner& State() { static Owner owner; return owner; }
 
 void ClearInputState(Owner& state) {
     std::lock_guard lock(state.latch);
+    state.ready_atomic.store(false, std::memory_order_release);
+    state.pending_latch_work.store(false, std::memory_order_release);
     state.pending_power = 0;
     state.window = 0;
     state.stm = {};
@@ -69,6 +75,7 @@ bool SDLCALL Watch(void*, SDL_Event* event) {
             state.close_requested = true;
             state.close_type = event->type;
             state.close_timestamp = event->common.timestamp;
+            state.pending_latch_work.store(true, std::memory_order_release);
         }
         return true;
     }
@@ -76,6 +83,7 @@ bool SDLCALL Watch(void*, SDL_Event* event) {
     // native owner decides how the original ResetTask responds to that input.
     if (state.pending_power == std::numeric_limits<std::uint64_t>::max()) state.overflow = true;
     else ++state.pending_power;
+    state.pending_latch_work.store(true, std::memory_order_release);
     return true;
 }
 
@@ -143,15 +151,14 @@ int ConnectedGamepads(int wanted) {
 
 void Service() {
     auto& state = State();
-    {
-        std::lock_guard lock(state.latch);
-        // SDK clocks are also called by workers and source critical sections.
-        // Such calls must keep ordinary clock behavior and retain pending IRQs.
-        if (!state.ready || state.thread != std::this_thread::get_id() || state.active ||
-                !mscharged::platform::NativeInterruptsEnabled()) return;
-        state.active = true;
-    }
-    struct Finish { Owner& state; ~Finish() { std::lock_guard lock(state.latch); state.active = false; } } finish{state};
+    // Fast lock-free exit for worker threads, disabled IRQs, or recursive calls.
+    // state.thread is immutable while ready_atomic is true, and state.active is
+    // only read/written by the owner thread.
+    if (!state.ready_atomic.load(std::memory_order_acquire) ||
+        !mscharged::platform::NativeInterruptsEnabled()) return;
+    if (state.thread != std::this_thread::get_id() || state.active) return;
+    state.active = true;
+    struct Finish { Owner& state; ~Finish() { state.active = false; } } finish{state};
     mscharged::platform::NativeInterruptRead exclusion;
     if (!exclusion) return;
     mscharged::platform::ServiceNativeAlarms();
@@ -165,7 +172,7 @@ void Service() {
         mscharged::platform::ServiceDesktopWpad();
         mscharged::platform::ServiceWpadSDL();
     }
-    {
+    if (state.pending_latch_work.load(std::memory_order_acquire)) {
         std::lock_guard lock(state.latch);
         if (state.overflow) throw std::overflow_error("Native hardware power input capacity exhausted");
         // An occupied STM hardware queue or original one-shot registration
@@ -178,9 +185,16 @@ void Service() {
                 throw std::logic_error("Retained close lost its exact configured STM owner");
             if (mscharged::platform::SubmitNativeSTMPower(state.stm)) state.close_submitted = true;
         }
+        state.pending_latch_work.store(
+            state.overflow || state.pending_power != 0 ||
+            (state.close_retained && state.close_armed && state.close_requested && !state.close_submitted),
+            std::memory_order_release);
     }
-    mscharged::platform::ServiceNativeSTMDevice();
-    mscharged::platform::ServiceNativeIOSRequests();
+    if (now >= state.next_slow_service) {
+        state.next_slow_service = now + std::chrono::microseconds(500);
+        mscharged::platform::ServiceNativeSTMDevice();
+        mscharged::platform::ServiceNativeIOSRequests();
+    }
 }
 }
 
@@ -240,6 +254,8 @@ void ArmNativeHardwareWindowClose() {
     if (!IsNativeSTMPowerRemovalConfigured(state.stm))
         throw std::logic_error("Close arm requires the matching installed STM power-removal policy");
     state.close_armed = true;
+    if (state.close_requested && !state.close_submitted)
+        state.pending_latch_work.store(true, std::memory_order_release);
 }
 
 NativeHardwareWindowCloseStatus GetNativeHardwareWindowCloseStatus() {
@@ -385,11 +401,15 @@ void InitializeNativeHardwareInput(SDL_Window* window, WpadSDLSettings settings,
         state.thread = std::this_thread::get_id();
         state.window = SDL_GetWindowID(window);
         state.stm = borrowed_stm;
-        state.pending_power = 0;
+        state.ready_atomic.store(false, std::memory_order_release);
+    state.pending_latch_work.store(false, std::memory_order_release);
+    state.pending_power = 0;
         state.active = state.overflow = state.registered = false;
         state.desktop_cadence = desktop.keyboard || desktop.gamepads || desktop.mouse;
         state.next_input = {};
+        state.next_slow_service = {};
         state.ready = true;
+        state.ready_atomic.store(true, std::memory_order_release);
     }
     bool watched;
     { std::lock_guard lock(state.latch); watched = state.watched; }
@@ -464,6 +484,7 @@ void ShutdownNativeHardwareInput() {
             SetNativeThreadWaitService(prior);
             throw std::logic_error("Native owner wait service identity changed");
         }
+        state.ready_atomic.store(false, std::memory_order_release);
         state.ready = false;
         state.close_retained = false;
     }

@@ -7,3 +7,4 @@
 0007-optimize-fifo-wake-and-displist.patch
 0008-optimize-fifo-storage-dedup.patch
 0009-optimize-fifo-coplanar-and-padding.patch
+0010-optimize-ostime-call-once.patch
