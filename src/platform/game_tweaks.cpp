@@ -343,6 +343,8 @@ static std::thread::id sLogOwnerThread{};
 static std::uint64_t sPumpRan = 0;
 static std::uint64_t sPumpMasked = 0;
 
+extern "C" std::uint16_t ChargedOSAudioDSPRead(std::uint32_t reg);
+
 extern "C" __attribute__((visibility("default"))) void charged_pump_audio(void)
 {
 #if defined(__SWITCH__)
@@ -365,8 +367,18 @@ extern "C" __attribute__((visibility("default"))) void charged_pump_audio(void)
     ++sPumpRan;
     mscharged::platform::ServiceNativeAlarms();
     mscharged::platform::ServiceNativeInterruptController();
-    mscharged::platform::ServiceNativeAI();
-    mscharged::platform::ServiceNativeInterruptController();
+    if (mscharged::platform::ServiceNativeAI())
+    {
+        for (int pass = 0; pass < 4; ++pass)
+        {
+            (void)ChargedOSAudioDSPRead(5);
+            if (!mscharged::platform::ServiceNativeInterruptController()) break;
+        }
+    }
+    else
+    {
+        mscharged::platform::ServiceNativeInterruptController();
+    }
     s_pumping = false;
 #endif
 }
