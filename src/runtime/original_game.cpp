@@ -4878,6 +4878,7 @@ int mscharged::RunOriginalGame(int argc, char** argv,
             const auto outerPace0=std::chrono::steady_clock::now();
             if(framePacing) framePacing->Update(now);
             const auto outerPaceUs=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-outerPace0).count());
+            std::uint64_t outerMenusUs=0, outerFeedUs=0, outerPadsUs=0;
             serviceChallengeCard(now);
 #if defined(__SWITCH__)
             const auto lp_menu0=std::chrono::steady_clock::now();
@@ -4887,7 +4888,6 @@ int mscharged::RunOriginalGame(int argc, char** argv,
             s_lpMenuUs+=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-lp_menu0).count());
 #endif
 #if defined(MSCHARGED_HAS_GAME_OVERLAY)
-            std::uint64_t outerMenusUs=0, outerFeedUs=0, outerPadsUs=0;
             if(hostMenus) {
                 const auto outerMenus0=std::chrono::steady_clock::now();
                 ChargedMenuSnapshot menu{};
