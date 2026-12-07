@@ -6,6 +6,7 @@
 #include "platform/screenshot_hotkey.h"
 #include "platform/window_fit.h"
 #include "runtime/original_game.h"
+#include "NL/nlTask.h"
 #include "runtime/texture_pack_loading.h"
 #include "platform/graphics_backend.h"
 #include "runtime/original_sh_menu_diagnostic.h"
@@ -5362,6 +5363,24 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                     static bool s_hasPrev=false;
                     static std::uint64_t s_gameUs=0;
                     static std::uint32_t s_cnt=0;
+                    struct TaskProfSlot { const char* name=nullptr; double sumMs=0.0; };
+                    static TaskProfSlot s_taskSlots[32]{};
+                    if(auto* tm=nlTaskManager::m_pInstance; tm && tm->mTaskList) {
+                        nlTask* first=tm->mTaskList->m_next;
+                        nlTask* t=first;
+                        do {
+                            if(t->mActiveStates & tm->mCurrentState) {
+                                const char* name=t->GetName();
+                                if(name) {
+                                    for(auto& slot : s_taskSlots) {
+                                        if(!slot.name) { slot.name=name; slot.sumMs+=double(t->mExecutionTime); break; }
+                                        if(slot.name==name || std::strcmp(slot.name,name)==0) { slot.sumMs+=double(t->mExecutionTime); break; }
+                                    }
+                                }
+                            }
+                            t=t->m_next;
+                        } while(t && t!=first);
+                    }
                     if(!s_hasPrev){ s_prev=gx_now; s_prevFifo=fifo_now; s_winStart=gx_t0; s_hasPrev=true; }
                     else {
                         s_gameUs+=gx_game_us;
@@ -5411,6 +5430,15 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                                 fms(fifo_now.drawCmdNs, s_prevFifo.drawCmdNs),
                                 fms(fifo_now.xfNs, s_prevFifo.xfNs),
                                 nonCopyBpMs);
+                            std::fprintf(stderr, "[upd-tasks]");
+                            for(auto& slot : s_taskSlots) {
+                                if(slot.name) {
+                                    const double avg=slot.sumMs/d;
+                                    if(avg>=0.01) std::fprintf(stderr, " %s=%.2f", slot.name, avg);
+                                    slot.sumMs=0.0;
+                                }
+                            }
+                            std::fprintf(stderr, "\n");
                             s_prev=gx_now; s_prevFifo=fifo_now; s_winStart=winNow; s_gameUs=0; s_cnt=0;
                         }
                     }
