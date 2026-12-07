@@ -18,9 +18,9 @@ index c054003..190cd9e 100644
          ImpostorManager* impostorManager = ImpostorManager::GetInstance();
          impostorManager->mUpdateClusters = cameraType != eCameraType_Gameplay;
          int updatePeriod = cameraType == eCameraType_Gameplay ? 2 : 1;
-+#if defined(MSCHARGED_TWEAKS)
+++#if defined(MSCHARGED_TWEAKS)
 +        if (mscharged_tweak_performance_mode() && g_pGame != nullptr)
-+            updatePeriod = cameraType == eCameraType_Gameplay ? 10 : 5;
++            updatePeriod = cameraType == eCameraType_Gameplay ? 5 : 3;
 +#endif
          ImpostorManager::GetInstance()->SetUpdatePeriod(updatePeriod);
      }
