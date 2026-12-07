@@ -336,7 +336,7 @@ __attribute__((visibility("default"))) int charged_take_stadium(void)
 
 extern "C" __attribute__((visibility("default"))) void charged_log_upd_tasks(bool printNow)
 {
-    struct TaskProfSlot { const char* name = nullptr; double sumMs = 0.0; };
+    struct TaskProfSlot { const char* name = nullptr; double sumMs = 0.0; double maxMs = 0.0; };
     static TaskProfSlot s_slots[32]{};
     static unsigned s_frames = 0;
 
@@ -353,10 +353,19 @@ extern "C" __attribute__((visibility("default"))) void charged_log_upd_tasks(boo
                     const char* name = t->GetName();
                     if (name)
                     {
+                        const double ms = double(t->mExecutionTime);
+                        const bool isEndFrame = std::strcmp(name, "End Frame") == 0;
+                        if ((!isEndFrame && ms > 12.0) || (isEndFrame && ms > 22.0))
+                            std::fprintf(stderr, "[task-spike] %s=%.2fms state=0x%X\n", name, ms, tm->mCurrentState);
                         for (auto& slot : s_slots)
                         {
-                            if (!slot.name) { slot.name = name; slot.sumMs += double(t->mExecutionTime); break; }
-                            if (slot.name == name || std::strcmp(slot.name, name) == 0) { slot.sumMs += double(t->mExecutionTime); break; }
+                            if (!slot.name) { slot.name = name; slot.sumMs += ms; slot.maxMs = ms; break; }
+                            if (slot.name == name || std::strcmp(slot.name, name) == 0)
+                            {
+                                slot.sumMs += ms;
+                                if (ms > slot.maxMs) slot.maxMs = ms;
+                                break;
+                            }
                         }
                     }
                 }
@@ -368,6 +377,8 @@ extern "C" __attribute__((visibility("default"))) void charged_log_upd_tasks(boo
     }
 
     const double d = s_frames > 0 ? double(s_frames) : 1.0;
+    const char* worstName = nullptr;
+    double worstMax = 0.0;
     std::fprintf(stderr, "[upd-tasks]");
     for (auto& slot : s_slots)
     {
@@ -375,9 +386,16 @@ extern "C" __attribute__((visibility("default"))) void charged_log_upd_tasks(boo
         {
             const double avg = slot.sumMs / d;
             if (avg >= 0.01) std::fprintf(stderr, " %s=%.2f", slot.name, avg);
+            if (std::strcmp(slot.name, "End Frame") != 0 && slot.maxMs > worstMax)
+            {
+                worstMax = slot.maxMs;
+                worstName = slot.name;
+            }
             slot.sumMs = 0.0;
+            slot.maxMs = 0.0;
         }
     }
+    if (worstName && worstMax >= 1.0) std::fprintf(stderr, " | max=%s:%.2f", worstName, worstMax);
     std::fprintf(stderr, "\n");
     s_frames = 0;
 }

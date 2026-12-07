@@ -5359,14 +5359,42 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                 if(frameTiming){ if(takeStadium)frameTiming->SetArena(takeStadium()); frameTiming->EndFrame(gx_now); }
                 {
                     static mscharged::runtime::FrameTimingCounters s_prev{};
+                    static mscharged::runtime::FrameTimingCounters s_fPrev{};
                     static AuroraGXFifoBreakdown s_prevFifo{};
+                    static mscharged::platform::NativeAIDeliveryStatus s_prevAiDeliv{};
+                    static mscharged::platform::NativeAIDeliveryStatus s_fPrevAiDeliv{};
                     static std::chrono::steady_clock::time_point s_winStart{};
+                    static std::chrono::steady_clock::time_point s_prevFrameT0{};
                     static bool s_hasPrev=false;
                     static std::uint64_t s_gameUs=0;
                     static std::uint32_t s_cnt=0;
                     if(logUpdTasks) logUpdTasks(false);
-                    if(!s_hasPrev){ s_prev=gx_now; s_prevFifo=fifo_now; s_winStart=gx_t0; s_hasPrev=true; }
+                    const auto aiDelivNow=mscharged::platform::GetNativeAIDeliveryStatus();
+                    const auto aiClockNow=mscharged::platform::GetNativeAIClockStatus();
+                    if(!s_hasPrev){
+                        s_prev=gx_now; s_fPrev=gx_now; s_prevFifo=fifo_now;
+                        s_prevAiDeliv=aiDelivNow; s_fPrevAiDeliv=aiDelivNow;
+                        s_winStart=gx_t0; s_prevFrameT0=gx_t0; s_hasPrev=true;
+                    }
                     else {
+                        const double wallDtMs=std::chrono::duration<double,std::milli>(lp_end-s_prevFrameT0).count();
+                        s_prevFrameT0=lp_end;
+                        if(gx_game_us>25000 || wallDtMs>25.0 ||
+                           aiDelivNow.sdl_short_pulls!=s_fPrevAiDeliv.sdl_short_pulls ||
+                           aiDelivNow.held_boundaries!=s_fPrevAiDeliv.held_boundaries) {
+                            using namespace mscharged::runtime;
+                            const auto fms=[&](unsigned p){ return double(gx_now.phases[p]-s_fPrev.phases[p])/1e6; };
+                            std::fprintf(stderr,
+                                "[gx-spike] frame=%u wall=%.2fms game=%.2fms upd=%.2f send=%.2f priorW=%.2f parseW=%.2f doneW=%.2f retW=%.2f ren=%.2f sub=%.2f aud=%.2f aiShort=+%llu aiHeld=+%llu aiCoal=+%llu aiSkip=+%llu\n",
+                                frames, wallDtMs, double(gx_game_us)/1000.0,
+                                fms(kPhaseUpdate), fms(kPhaseSend), fms(kPhasePriorWait), fms(kPhaseParseWait),
+                                fms(kPhaseDoneWait), fms(kPhaseRetraceWait), fms(kPhaseRender), fms(kPhaseSubmit), fms(kPhaseAudio),
+                                static_cast<unsigned long long>(aiDelivNow.sdl_short_pulls-s_fPrevAiDeliv.sdl_short_pulls),
+                                static_cast<unsigned long long>(aiDelivNow.held_boundaries-s_fPrevAiDeliv.held_boundaries),
+                                static_cast<unsigned long long>(aiDelivNow.coalesced_causes-s_fPrevAiDeliv.coalesced_causes),
+                                static_cast<unsigned long long>(aiDelivNow.skipped_cells-s_fPrevAiDeliv.skipped_cells));
+                        }
+                        s_fPrev=gx_now; s_fPrevAiDeliv=aiDelivNow;
                         s_gameUs+=gx_game_us;
                         if(++s_cnt>=60){
                             const auto winNow=std::chrono::steady_clock::now();
@@ -5387,6 +5415,21 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                                 static_cast<unsigned long long>(gx_now.fifo_bytes/1024u),
                                 static_cast<unsigned long long>(gx_now.presents-s_prev.presents),
                                 gx_now.retraces-s_prev.retraces);
+                            const auto aiObsNow=mscharged::platform::GetNativeAIObservationStatus();
+                            std::fprintf(stderr,
+                                "[ai-perf] short=+%llu(%lluB) held=+%llu(max=%.2fms) coal=+%llu skip=+%llu late=+%llu/%llu/%llu maxSvcGap=%.2fms maxCbGap=%.2fms maxLat=%.2fms\n",
+                                static_cast<unsigned long long>(aiDelivNow.sdl_short_pulls-s_prevAiDeliv.sdl_short_pulls),
+                                static_cast<unsigned long long>(aiDelivNow.sdl_short_input_bytes-s_prevAiDeliv.sdl_short_input_bytes),
+                                static_cast<unsigned long long>(aiDelivNow.held_boundaries-s_prevAiDeliv.held_boundaries),
+                                double(aiDelivNow.maximum_hold_ns)/1e6,
+                                static_cast<unsigned long long>(aiDelivNow.coalesced_causes-s_prevAiDeliv.coalesced_causes),
+                                static_cast<unsigned long long>(aiDelivNow.skipped_cells-s_prevAiDeliv.skipped_cells),
+                                static_cast<unsigned long long>(aiDelivNow.callbacks_after_one_block-s_prevAiDeliv.callbacks_after_one_block),
+                                static_cast<unsigned long long>(aiDelivNow.callbacks_after_two_blocks-s_prevAiDeliv.callbacks_after_two_blocks),
+                                static_cast<unsigned long long>(aiDelivNow.callbacks_after_four_blocks-s_prevAiDeliv.callbacks_after_four_blocks),
+                                double(aiClockNow.maximum_service_gap_ns)/1e6,
+                                double(aiObsNow.maximum_callback_start_gap_ns)/1e6,
+                                double(aiDelivNow.maximum_dispatch_latency_ns)/1e6);
                             std::fprintf(stderr,
                                 "[gx-cores] game=[%llu,%llu,%llu] fifo=[%llu,%llu,%llu] ren=[%llu,%llu,%llu]\n",
                                 static_cast<unsigned long long>(gx_now.cores.game[0]-s_prev.cores.game[0]),
@@ -5415,7 +5458,7 @@ int mscharged::RunOriginalGame(int argc, char** argv,
                                 fms(fifo_now.xfNs, s_prevFifo.xfNs),
                                 nonCopyBpMs);
                             if(logUpdTasks) logUpdTasks(true);
-                            s_prev=gx_now; s_prevFifo=fifo_now; s_winStart=winNow; s_gameUs=0; s_cnt=0;
+                            s_prev=gx_now; s_prevFifo=fifo_now; s_prevAiDeliv=aiDelivNow; s_winStart=winNow; s_gameUs=0; s_cnt=0;
                         }
                     }
                 }
