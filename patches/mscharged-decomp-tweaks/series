@@ -122,6 +122,7 @@
 0123-legacy-online-scenes-closed.patch
 0124-online-connection-round-trip.patch
 0125-tweak-stats-first.patch
+0126-fix-hit-switching-shake.patch
 0116-switch-hw-sqrt-nlmath.patch
 0117-switch-o2-explicit-instantiations.patch
 0118-switch-keep-fe-particles-in-perf-mode.patch
