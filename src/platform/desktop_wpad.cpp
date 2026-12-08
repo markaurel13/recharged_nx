@@ -733,13 +733,8 @@ mscharged::platform::NativeDpdObservation GamepadPointer(State& state, Device& p
     } else if (camera_on) pad.pointer_x = pad.pointer_y = 0.5f;
     else if (focused && !pad.tested) {
 #if defined(__SWITCH__)
-        // Slightly faster stick pointer when the match turns the pointer camera on (Mega Strike defence).
-        const float speed = (g_pGame != nullptr && camera) ? 1.5f : 1.25f;
-        static float sLastSwitchSpeed = 0.0f;
-        if (speed != sLastSwitchSpeed) {
-            sLastSwitchSpeed = speed;
-            SDL_Log("Switch stick pointer speed: %.2ff (%s)", speed, speed > 1.25f ? "match-pointer" : "default");
-        }
+        // Slightly faster stick pointer during matches (Mega Strike defence) on Switch.
+        const float speed = g_pGame != nullptr ? 1.5f : 1.25f;
 #else
         constexpr float speed = 1.25f;
 #endif
