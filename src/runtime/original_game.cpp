@@ -14,6 +14,11 @@
 
 namespace mscharged {
 extern std::atomic<bool> g_dkPerfMode;
+#if defined(__SWITCH__)
+namespace platform {
+extern std::atomic<bool> g_switchMatchPointerBoost;
+}
+#endif
 }
 #include <aurora/aurora.h>
 #include <aurora/hardware.h>
@@ -6140,7 +6145,11 @@ int mscharged::RunOriginalGame(int argc, char** argv,
             if(presenceSnapshot && now-loadingChecked>=std::chrono::milliseconds(250)) {
                 loadingChecked=now;
                 ChargedPresenceSnapshot game{};
-                if(presenceSnapshot(&game,sizeof game)) charged_switch_follow_loading(game.task_state);
+                if(presenceSnapshot(&game,sizeof game)) {
+                    charged_switch_follow_loading(game.task_state);
+                    mscharged::platform::g_switchMatchPointerBoost.store(
+                        game.in_match && !game.match_menu, std::memory_order_relaxed);
+                }
             }
 #endif
             Check(interactive || now-start<std::chrono::seconds(sourceBoot?90:40),"Original source scene diagnostic timed out");
