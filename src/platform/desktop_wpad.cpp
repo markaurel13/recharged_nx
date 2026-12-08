@@ -24,11 +24,6 @@
 #include <utility>
 #include <vector>
 
-#if defined(__SWITCH__)
-class cGame;
-extern cGame* g_pGame;
-#endif
-
 namespace {
 using Clock = std::chrono::steady_clock;
 // 200 reports a second, about a real Wii Remote's rate: KPAD counts in steps
@@ -732,12 +727,7 @@ mscharged::platform::NativeDpdObservation GamepadPointer(State& state, Device& p
         pad.recenter_held = recenter;
     } else if (camera_on) pad.pointer_x = pad.pointer_y = 0.5f;
     else if (focused && !pad.tested) {
-#if defined(__SWITCH__)
-        // Slightly faster stick pointer during matches (Mega Strike defence) on Switch.
-        const float speed = g_pGame != nullptr ? 1.5f : 1.25f;
-#else
         constexpr float speed = 1.25f;
-#endif
         const auto tilt = PadStick(pad, false);
         pad.pointer_x = std::clamp(pad.pointer_x + tilt.x * speed * seconds, 0.0f, 1.0f);
         pad.pointer_y = std::clamp(pad.pointer_y + tilt.y * speed * seconds, 0.0f, 1.0f);
