@@ -1,4 +1,4 @@
-# Recharged NX — Offline 60 FPS Switch Build
+# Recharged NX — Mario Strikers Charged
 
 [![Nintendo Switch](https://img.shields.io/badge/Nintendo%20Switch-Homebrew%20(Deko3D)-E60012?style=for-the-badge&logo=nintendoswitch&logoColor=white)](docs/SWITCH.md)
 [![Offline 60 FPS](https://img.shields.io/badge/Build-Offline%2060%20FPS%20(Stock%20Clocks)-2EA44F?style=for-the-badge)](docs/SWITCH.md)
