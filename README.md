@@ -35,11 +35,10 @@ This is **not an emulator**: the game's reconstructed C++ source from [mscharged
 
 ## Installation (Nintendo Switch)
 
-1. Download the latest `recharged-nx-switch-aarch64.zip` from [**Actions**](https://github.com/markaurel13/recharged_nx/actions) (branch `nx-60fps-custom`) or [Releases](https://github.com/markaurel13/recharged_nx/releases).
+1. Download the latest `recharged-nx-switch-aarch64.zip` from [**Releases**](https://github.com/markaurel13/recharged_nx/releases).
 2. Unpack the archive to the **root** of your Switch SD card. This creates `/switch/recharged/` with `recharged.nro`.
 3. Copy your legally dumped game image (`.rvz`, `.wbfs`, or `.iso`) into **`/switch/recharged/game/`** (FAT32 holds files up to 4 GB, so `.rvz` or `.wbfs` fits on FAT32; `.iso` requires exFAT or a split `.wbfs`/`.wbf1`).
 4. Launch **Recharged** from the Homebrew Menu in **title mode** (hold **R** while starting any game from the HOME Menu — Album mode does not have enough RAM).
-5. See the full [Nintendo Switch guide](docs/SWITCH.md) for controls, `recharged.ini` options, and troubleshooting.
 
 > [!TIP]
 > Press **`L + R + D-Pad Down`** in-game to toggle the live Switch FPS / performance overlay.
