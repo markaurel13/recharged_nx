@@ -47,5 +47,5 @@ add_custom_command(TARGET mscharged POST_BUILD
     VERBATIM)
 
 # The Homebrew Menu's entry: title, version and icon (assets/switch).
-nx_generate_nacp(recharged.nacp NAME "Recharged" AUTHOR "markaurel13" VERSION "${MSCHARGED_PORT_VERSION}")
+nx_generate_nacp(recharged.nacp NAME "Recharged" AUTHOR "Recharged" VERSION "${MSCHARGED_PORT_VERSION}")
 nx_create_nro(mscharged NACP recharged.nacp ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/switch/icon.jpg")
