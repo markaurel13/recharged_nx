@@ -5,7 +5,7 @@
 [![License CC0 1.0](https://img.shields.io/badge/license-CC0%201.0-lightgrey?style=for-the-badge)](LICENSE)
 
 **Mario Strikers Charged natively on Nintendo Switch (Homebrew / CFW).**  
-This is a Switch-focused fork of [**previouslevelgames/recharged**](https://github.com/previouslevelgames/recharged) featuring the native **Deko3D** graphics backend and **60 FPS** optimizations by [**markaurel13**](https://github.com/markaurel13).
+Based on [**previouslevelgames/recharged**](https://github.com/previouslevelgames/recharged), featuring the native **Deko3D** graphics backend and **60 FPS** optimizations by [**markaurel13**](https://github.com/markaurel13).
 
 > [!NOTE]
 > **Why this Offline 60 FPS branch exists:**  
