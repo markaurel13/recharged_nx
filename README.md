@@ -8,7 +8,7 @@
 Based on [**previouslevelgames/recharged**](https://github.com/previouslevelgames/recharged), featuring the native **Deko3D** graphics backend and **60 FPS** optimizations by [**markaurel13**](https://github.com/markaurel13).
 
 > [!NOTE]
-> **Why this Offline 60 FPS build exists:**  
+> **Why this Offline 60 FPS version exists:**  
 > Several of the key optimizations that bring the Switch version to **60 FPS at stock clocks** modify shared code used by all platforms (PC, Steam Deck, macOS, Switch). To avoid breaking cross-platform rollback netcode or causing online desyncs before Online is ready to test, those shared optimizations were temporarily removed from the upstream **`previouslevelgames/recharged`** build—meaning **the official upstream Switch build currently runs around 20–30 FPS** until each optimization can be tested one by one in Switch-vs-PC online matches, which will take months.  
 > **This Offline build keeps all of those 60 FPS Switch optimizations active** so Switch players don't have to wait.
 
