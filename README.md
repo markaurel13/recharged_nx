@@ -9,7 +9,7 @@ Based on [**previouslevelgames/recharged**](https://github.com/previouslevelgame
 
 > [!NOTE]
 > **Why this Offline 60 FPS branch exists:**  
-> Several of the key performance optimizations that bring the Switch version to **60 FPS at stock clocks** modify shared code used by all platforms (PC, Steam Deck, macOS, Switch). To avoid breaking cross-platform rollback netcode or causing online desyncs before Online is ready to test, those shared optimizations were temporarily removed from the upstream PR in `previouslevelgames/recharged` (where the clean build currently runs around 30–40 FPS until each optimization can be tested one by one in Switch-vs-PC online matches).  
+> Several of the key performance optimizations that bring the Switch version to **60 FPS at stock clocks** modify shared code used by all platforms (PC, Steam Deck, macOS, Switch). To avoid breaking cross-platform rollback netcode or causing online desyncs before Online is ready to test, those shared optimizations were temporarily removed from the upstream PR in `previouslevelgames/recharged` (where the clean build currently runs around 20–30 FPS until each optimization can be tested one by one in Switch-vs-PC online matches).  
 > **This `nx-60fps-custom` branch is an Offline build that keeps all of those 60 FPS Switch optimizations active** so Switch players don't have to wait.
 
 This is **not an emulator**: the game's reconstructed C++ source from [mscharged-decomp](https://github.com/yannicksuter/mscharged-decomp) is compiled natively for `aarch64` (Horizon OS) with a native **Deko3D** backend (`uam` + `SPIRV-Cross`).
