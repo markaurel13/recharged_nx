@@ -102,7 +102,7 @@ jobs:
           path: build/artifacts/*.zip
           archive: false
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
       - name: Upload symbol table
         uses: actions/upload-artifact@v7
         with:
@@ -110,14 +110,14 @@ jobs:
           path: build/artifacts/recharged.syms.txt
           archive: false
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 1
       - name: Upload debug ELF
         uses: actions/upload-artifact@v7
         with:
           name: recharged-nx-switch-elf
           path: build/switch/recharged.elf
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 1
       - name: Upload configure diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -125,4 +125,4 @@ jobs:
           name: configure-switch-aarch64-${{ github.sha }}
           path: build/switch/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 1
