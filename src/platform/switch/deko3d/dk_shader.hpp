@@ -60,7 +60,7 @@ struct ShaderCacheHooks {
 
 class ShaderCompiler {
   public:
-    static constexpr uint32_t kCacheRevision = 2;
+    static constexpr uint32_t kCacheRevision = 3;
     static constexpr uint32_t kImmediateSsboSlot = 15;
 
     ShaderCompiler() = default;
